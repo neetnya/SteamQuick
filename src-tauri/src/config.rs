@@ -19,10 +19,12 @@ pub struct AppConfig {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir());
-    let dir = base.join("SteamQuick");
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("data");
     let _ = fs::create_dir_all(&dir);
     dir
 }

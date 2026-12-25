@@ -92,14 +92,13 @@ code {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: linear-gradient(135deg, #0ea5e9, #0067c0);
+  background: linear-gradient(180deg, #2d7dce, #1a5698);
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
   flex-shrink: 0;
-  box-shadow: 0 2px 8px rgba(0, 103, 192, 0.25);
+  box-shadow: 0 2px 6px rgba(26, 86, 152, 0.22);
 }
 
 .brand-title {
@@ -228,7 +227,7 @@ body.modal-open .content {
   display: block;
 }
 
-.panel-toolbar, .library-toolbar, .idle-add-bar, .modal-toolbar, .cloud-upload-bar {
+.library-toolbar, .idle-toolbar, .modal-toolbar, .cloud-upload-bar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -236,26 +235,46 @@ body.modal-open .content {
   flex-wrap: wrap;
 }
 
-.panel-toolbar {
-  justify-content: space-between;
+.idle-summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
 
-.hint {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.checkbox-label {
+/* Fluent Segmented Control */
+.segmented {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-  color: #475569;
-  cursor: pointer;
+  padding: 3px;
+  border-radius: 8px;
+  background: #e9eef4;
+  border: 1px solid var(--border);
+  gap: 2px;
 }
 
-.checkbox-label input {
-  accent-color: var(--accent);
+.seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+  white-space: nowrap;
+}
+
+.seg-btn:hover:not(.active) {
+  color: var(--text);
+}
+
+.seg-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
 }
 
 .btn {
@@ -370,14 +389,15 @@ body.modal-open .content {
    C# AppItem.Vertical Style — Steam Account Cards (1:1 Avatar)
    ============================================================ */
 .accounts-wrap {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
   gap: 12px;
   align-items: stretch;
 }
 
 .account-card {
-  width: 142px;
+  width: 100%;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -402,8 +422,8 @@ body.modal-open .content {
 
 .account-media {
   position: relative;
-  width: 142px;
-  height: 142px;
+  width: 100%;
+  aspect-ratio: 1 / 1;
   background: #e9eff6;
   overflow: hidden;
   flex-shrink: 0;
@@ -511,14 +531,15 @@ body.modal-open .content {
    C# GridItemTemplate Style — Steam Game & Idle Poster Cards (2:3)
    ============================================================ */
 .library-wrap, .idle-wrap {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
   gap: 12px;
   align-items: stretch;
 }
 
 .game-card, .idle-card {
-  width: 144px;
+  width: 100%;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -548,8 +569,8 @@ body.modal-open .content {
 
 .game-poster {
   position: relative;
-  width: 144px;
-  height: 204px;
+  width: 100%;
+  aspect-ratio: 2 / 3;
   overflow: hidden;
   background: #dbe4ef;
   flex-shrink: 0;
@@ -652,8 +673,28 @@ body.modal-open .content {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
   color: var(--muted);
+}
+
+.game-sub-status.ready {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.game-sub-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.cloud-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--success);
+  opacity: 0.9;
 }
 
 /* ============================================================
@@ -764,6 +805,7 @@ body.modal-open .content {
 .idle-controls { display: flex; align-items: center; gap: 8px; }
 
 .empty-state {
+  grid-column: 1 / -1;
   width: 100%;
   padding: 28px;
   text-align: center;
@@ -817,6 +859,14 @@ body.modal-open .content {
 
 .modal-title { font-size: 15.5px; font-weight: 700; color: var(--text); }
 .modal-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+.modal .input-full {
+  margin-top: 10px;
+}
+
+.modal-desc + .input-full {
+  margin-top: 0;
+}
 
 .modal-actions {
   display: flex;

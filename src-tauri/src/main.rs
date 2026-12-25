@@ -26,7 +26,10 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, HWND};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
@@ -94,6 +97,36 @@ fn acquire_single_instance_or_activate() -> bool {
         }
         // Intentionally leak mutex handle for process lifetime so OS releases it on exit.
         true
+    }
+}
+
+fn apply_light_titlebar(win: &tauri::WebviewWindow) {
+    if let Ok(raw_hwnd) = win.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
+        unsafe {
+            let dark = BOOL(0);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const _ as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            // Windows COLORREF is 0x00BBGGRR: white caption (#FFFFFF) + dark slate text (#18202C)
+            let caption_color: u32 = 0x00FFFFFF;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &caption_color as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let text_color: u32 = 0x002C2018;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                &text_color as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
 }
 
@@ -213,12 +246,6 @@ fn set_steam_dir(path: String, state: State<AppState>, app: AppHandle) -> Result
 fn switch_steam_account(account_name: String, state: State<AppState>) -> Result<(), String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
     steam::switch_account(&account_name, custom_dir.as_deref())
-}
-
-#[tauri::command]
-fn login_new_steam_account(state: State<AppState>) -> Result<(), String> {
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    steam::switch_account("", custom_dir.as_deref())
 }
 
 #[tauri::command]
@@ -685,6 +712,7 @@ fn main() {
         .manage(app_state)
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
+                apply_light_titlebar(&win);
                 let _ = win.center();
             }
             let menu = build_tray_menu(app.handle())?;
@@ -747,7 +775,6 @@ fn main() {
             get_status,
             set_steam_dir,
             switch_steam_account,
-            login_new_steam_account,
             delete_steam_account,
             set_account_remark,
             create_account_shortcut,

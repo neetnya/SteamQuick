@@ -10,6 +10,7 @@ const state = {
   libraryGames: [],
   libraryLoaded: false,
   libraryNote: null,
+  libraryFilter: "all",
   editingRemarkSteamId: null,
   achAppId: null,
   achAppName: "",
@@ -30,6 +31,8 @@ const POSTER_GRADIENTS = [
   ["#db2777", "#831843"],
   ["#475569", "#1e293b"],
 ];
+
+const CLOUD_ICON_SVG = `<span class="cloud-icon" title="支持 Steam 云存档" aria-label="支持 Steam 云存档"><svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 15h9.2a3.3 3.3 0 0 0 .5-6.56A4.7 4.7 0 0 0 6.1 7.2 3.6 3.6 0 0 0 5.5 15Z"/></svg></span>`;
 
 function $(id) {
   return document.getElementById(id);
@@ -196,7 +199,7 @@ async function loadLibrary() {
     showToast(`扫描游戏库失败: ${err}`, "error");
   } finally {
     $("btnLoadLibrary").disabled = false;
-    $("btnLoadLibrary").textContent = "↻ 扫描游戏库";
+    $("btnLoadLibrary").textContent = "扫描游戏库";
   }
 }
 
@@ -227,7 +230,7 @@ function renderAccounts() {
   }
 
   if (state.accounts.length === 0) {
-    grid.innerHTML = `<div class="empty-state">暂无已保存的 Steam 账号记录。</div>`;
+    grid.innerHTML = `<div class="empty-state">暂无账号记录</div>`;
     return;
   }
 
@@ -245,12 +248,10 @@ function renderAccounts() {
 
       return `
         <div class="account-card ${acc.most_recent ? "recent" : ""}"
-             data-steam-id="${escapeHtml(acc.steam_id)}"
-             title="双击切换账号 · 右键或点 ⋯ 打开更多操作">
+             data-steam-id="${escapeHtml(acc.steam_id)}">
           <div class="account-media">
             ${mediaHtml}
             <div class="card-status-tl">${recentHtml}</div>
-            <button class="card-more-btn" data-account-more="${escapeHtml(acc.steam_id)}" title="更多操作">⋯</button>
           </div>
           <div class="account-body">
             <div class="account-title" title="${escapeHtml(display)}">${escapeHtml(display)}</div>
@@ -267,7 +268,7 @@ function openAccountMenu(acc, x, y) {
   const display = acc.remark || acc.persona_name || acc.account_name;
   showContextMenu(x, y, [
     {
-      label: "⚡ 切换此账号",
+      label: "切换此账号",
       onClick: async () => {
         try {
           await invoke("switch_steam_account", { accountName: acc.account_name });
@@ -279,7 +280,7 @@ function openAccountMenu(acc, x, y) {
       },
     },
     {
-      label: "🖥 发送到桌面快捷方式",
+      label: "发送到桌面快捷方式",
       onClick: async () => {
         try {
           const path = await invoke("create_account_shortcut", {
@@ -294,7 +295,7 @@ function openAccountMenu(acc, x, y) {
       },
     },
     {
-      label: "✎ 编辑备注",
+      label: "编辑备注",
       onClick: () => {
         state.editingRemarkSteamId = acc.steam_id;
         $("remarkTargetDesc").textContent = `账号: ${acc.account_name} (${acc.steam_id})`;
@@ -305,7 +306,7 @@ function openAccountMenu(acc, x, y) {
     },
     { sep: true },
     {
-      label: "🗑 删除本地记录",
+      label: "删除本地记录",
       danger: true,
       onClick: async () => {
         if (!confirm(`确定从本地 loginusers.vdf 移除账号「${display}」吗？`)) return;
@@ -347,12 +348,12 @@ function renderLibrary() {
   }
 
   if (!state.libraryLoaded) {
-    grid.innerHTML = `<div class="empty-state">点击右上角「扫描游戏库」加载账号已拥有游戏（支持成就解锁、云存档管理、本地存档备份与一键挂机）。</div>`;
+    grid.innerHTML = `<div class="empty-state">暂无游戏数据</div>`;
     return;
   }
 
   const kw = ($("inputSearchLibrary").value || "").trim().toLowerCase();
-  const onlyInstalled = $("chkOnlyInstalled").checked;
+  const onlyInstalled = state.libraryFilter === "installed";
 
   const filtered = state.libraryGames.filter((g) => {
     if (onlyInstalled && !g.installed) return false;
@@ -361,14 +362,14 @@ function renderLibrary() {
   });
 
   if (filtered.length === 0) {
-    grid.innerHTML = `<div class="empty-state">没有匹配的游戏。</div>`;
+    grid.innerHTML = `<div class="empty-state">无匹配结果</div>`;
     return;
   }
 
   const visible = filtered.slice(0, 200);
   const extraHint =
     filtered.length > 200
-      ? `<div class="empty-state">当前匹配 ${filtered.length} 款游戏，已显示前 200 款，请输入关键词进一步筛选。</div>`
+      ? `<div class="empty-state">已显示前 200 / ${filtered.length} 项</div>`
       : "";
 
   grid.innerHTML =
@@ -376,23 +377,21 @@ function renderLibrary() {
       .map((g) => {
         const posterHtml = buildPosterHtml(g.app_id, g.name, g.cover_data_url);
         return `
-          <div class="game-card" data-appid="${g.app_id}" title="点击或右键打开操作菜单">
+          <div class="game-card" data-appid="${g.app_id}">
             <div class="game-poster">
               ${posterHtml}
               <div class="card-status-tl">
                 <span class="pill-appid">${g.app_id}</span>
               </div>
-              <button class="card-more-btn" data-game-more="${g.app_id}" title="更多操作">⋯</button>
-              <div class="game-poster-bottom">
-                ${g.installed ? `<span class="poster-chip installed">已安装</span>` : ""}
-                ${g.has_cloud ? `<span class="poster-chip cloud">☁ 云存档</span>` : ""}
-              </div>
             </div>
             <div class="game-body">
               <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
               <div class="game-sub-row">
-                <span>${g.installed ? "本地就绪" : "未安装"}</span>
-                <span>${g.app_type === "application" ? "软件" : "游戏"}</span>
+                <span class="game-sub-status ${g.installed ? "ready" : ""}">${g.installed ? "本地就绪" : "未安装"}</span>
+                <span class="game-sub-right">
+                  ${g.has_cloud ? CLOUD_ICON_SVG : ""}
+                  <span>${g.app_type === "application" ? "软件" : "游戏"}</span>
+                </span>
               </div>
             </div>
           </div>
@@ -406,7 +405,7 @@ function openGameMenu(game, x, y) {
   const items = [];
   if (game.installed) {
     items.push({
-      label: "▶ 启动游戏",
+      label: "启动游戏",
       onClick: async () => {
         try {
           await invoke("launch_steam_game", { appId: game.app_id });
@@ -417,7 +416,7 @@ function openGameMenu(game, x, y) {
     });
   }
   items.push({
-    label: alreadyIdle ? "✓ 已在挂机列表" : "＋ 加入挂机列表",
+    label: alreadyIdle ? "已在挂机列表" : "加入挂机列表",
     disabled: alreadyIdle,
     onClick: async () => {
       try {
@@ -434,15 +433,15 @@ function openGameMenu(game, x, y) {
   });
   items.push({ sep: true });
   items.push({
-    label: "🏆 成就管理",
+    label: "成就管理",
     onClick: () => openAchievementsModal(game.app_id, game.name),
   });
   items.push({
-    label: "☁ Steam 云存档管理",
+    label: "Steam 云存档管理",
     onClick: () => openCloudModal(game.app_id, game.name),
   });
   items.push({
-    label: "💾 一键备份本地存档",
+    label: "一键备份本地存档",
     onClick: async () => {
       try {
         const res = await invoke("backup_local_saves", {
@@ -459,7 +458,7 @@ function openGameMenu(game, x, y) {
   if (game.installed && game.install_path) {
     items.push({ sep: true });
     items.push({
-      label: "📁 打开安装目录",
+      label: "打开安装目录",
       onClick: async () => {
         try {
           await invoke("open_folder", { path: game.install_path });
@@ -472,6 +471,49 @@ function openGameMenu(game, x, y) {
   showContextMenu(x, y, items);
 }
 
+function openIdleMenu(game, running, x, y) {
+  showContextMenu(x, y, [
+    running
+      ? {
+          label: "停止挂机",
+          onClick: async () => {
+            state.runningIdle = await invoke("stop_idle_game", { appId: game.app_id });
+            renderTopbar();
+            renderIdleList();
+          },
+        }
+      : {
+          label: "开始挂机",
+          onClick: async () => {
+            try {
+              state.runningIdle = await invoke("start_idle_game", {
+                appId: game.app_id,
+                name: game.name,
+              });
+              renderTopbar();
+              renderIdleList();
+              showToast(`开始挂机 AppID ${game.app_id}`, "success");
+            } catch (err) {
+              showToast(String(err), "error");
+            }
+          },
+        },
+    { sep: true },
+    {
+      label: "从挂机列表移除",
+      danger: true,
+      onClick: async () => {
+        try {
+          state.savedIdleGames = await invoke("remove_idle_game", { appId: game.app_id });
+          await refreshStatus();
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    },
+  ]);
+}
+
 // --- Idle Poster Cards (matching Library style) ---
 function renderIdleList() {
   const runningMap = new Map(state.runningIdle.map((r) => [r.app_id, r]));
@@ -480,7 +522,7 @@ function renderIdleList() {
 
   const list = $("idleList");
   if (state.savedIdleGames.length === 0) {
-    list.innerHTML = `<div class="empty-state">尚未添加挂机游戏。可在上方输入 AppID 添加，或在「游戏库」中点击卡片加入。</div>`;
+    list.innerHTML = `<div class="empty-state">暂无挂机游戏</div>`;
     return;
   }
 
@@ -490,13 +532,12 @@ function renderIdleList() {
       const cover = g.cover_data_url || libCoverMap.get(g.app_id) || null;
       const posterHtml = buildPosterHtml(g.app_id, g.name, cover);
       return `
-        <div class="idle-card ${running ? "running" : ""}">
+        <div class="idle-card ${running ? "running" : ""}" data-appid="${g.app_id}">
           <div class="game-poster">
             ${posterHtml}
             <div class="card-status-tl">
               <span class="pill-appid">${g.app_id}</span>
             </div>
-            <button class="card-more-btn" data-idle-action="remove" data-appid="${g.app_id}" title="从挂机列表移除">✕</button>
             <div class="game-poster-bottom">
               ${
                 running
@@ -509,8 +550,8 @@ function renderIdleList() {
             <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
             ${
               running
-                ? `<button class="btn btn-danger btn-sm idle-card-action" data-idle-action="stop" data-appid="${g.app_id}">■ 停止挂机</button>`
-                : `<button class="btn btn-primary btn-sm idle-card-action" data-idle-action="start" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">▶ 开始挂机</button>`
+                ? `<button class="btn btn-danger btn-sm idle-card-action" data-idle-action="stop" data-appid="${g.app_id}">停止挂机</button>`
+                : `<button class="btn btn-primary btn-sm idle-card-action" data-idle-action="start" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">开始挂机</button>`
             }
           </div>
         </div>
@@ -532,7 +573,7 @@ async function openAchievementsModal(appId, appName) {
   state.achAppName = appName || `App ${appId}`;
   state.achItems = [];
   state.achCheckedMap = new Map();
-  $("achModalTitle").textContent = `🏆 成就管理 — ${state.achAppName}`;
+  $("achModalTitle").textContent = `成就管理 — ${state.achAppName}`;
   $("achModalSub").textContent = `AppID: ${appId} · 加载中…`;
   $("inputSearchAch").value = "";
   $("achList").innerHTML = `<div class="empty-state">正在连接 Steam 读取成就列表…</div>`;
@@ -563,7 +604,7 @@ function renderAchievementsList() {
   );
 
   if (filtered.length === 0) {
-    $("achList").innerHTML = `<div class="empty-state">该游戏没有可显示的成就（或无匹配结果）。</div>`;
+    $("achList").innerHTML = `<div class="empty-state">暂无成就</div>`;
     return;
   }
 
@@ -594,7 +635,7 @@ async function openCloudModal(appId, appName) {
   state.cloudAppId = appId;
   state.cloudAppName = appName || `App ${appId}`;
   state.cloudSnapshot = null;
-  $("cloudModalTitle").textContent = `☁ Steam 云存档 — ${state.cloudAppName}`;
+  $("cloudModalTitle").textContent = `Steam 云存档 — ${state.cloudAppName}`;
   $("cloudModalSub").textContent = `AppID: ${appId} · 加载中…`;
   $("cloudList").innerHTML = `<div class="empty-state">正在连接 Steam 读取云存档…</div>`;
   openModal("modalCloud");
@@ -618,7 +659,7 @@ async function refreshCloudModal() {
 function renderCloudList() {
   const snap = state.cloudSnapshot;
   if (!snap || !snap.files || snap.files.length === 0) {
-    $("cloudList").innerHTML = `<div class="empty-state">当前游戏暂无 Steam 云存档文件。</div>`;
+    $("cloudList").innerHTML = `<div class="empty-state">暂无云存档</div>`;
     return;
   }
   $("cloudList").innerHTML = snap.files
@@ -630,8 +671,8 @@ function renderCloudList() {
           <div class="cloud-sub">${formatBytes(f.size)} · 更新于 ${formatTimestamp(f.timestamp)} · ${f.persisted ? "已同步云端" : "仅本地缓存"}</div>
         </div>
         <div class="cloud-actions">
-          <button class="btn btn-secondary btn-sm" data-cloud-action="download" data-file="${escapeHtml(f.name)}">⬇ 导出</button>
-          <button class="btn btn-danger btn-sm" data-cloud-action="delete" data-file="${escapeHtml(f.name)}">🗑 删除</button>
+          <button class="btn btn-secondary btn-sm" data-cloud-action="download" data-file="${escapeHtml(f.name)}">导出</button>
+          <button class="btn btn-danger btn-sm" data-cloud-action="delete" data-file="${escapeHtml(f.name)}">删除</button>
         </div>
       </div>
     `
@@ -661,8 +702,19 @@ document.querySelectorAll(".tab").forEach((tab) => {
   });
 });
 
-// Topbar events
-$("btnRefresh").addEventListener("click", refreshStatus);
+// Topbar events & silent auto-refresh when returning to window
+let lastAutoRefreshAt = 0;
+function scheduleSilentRefresh() {
+  const now = Date.now();
+  if (now - lastAutoRefreshAt < 1500) return;
+  lastAutoRefreshAt = now;
+  refreshStatus();
+}
+window.addEventListener("focus", scheduleSilentRefresh);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) scheduleSilentRefresh();
+});
+
 $("btnDataDir").addEventListener("click", async () => {
   try {
     await invoke("open_app_data_dir");
@@ -689,37 +741,41 @@ $("btnSaveSteamDir").addEventListener("click", async () => {
   }
 });
 
-// Account card events (double-click to switch, click ⋯ or right-click for menu)
-$("btnNewAccount").addEventListener("click", async () => {
-  try {
-    await invoke("login_new_steam_account");
-    showToast("已清除自动登录并重启 Steam", "success");
-    setTimeout(refreshStatus, 2000);
-  } catch (err) {
-    showToast(String(err), "error");
-  }
-});
-
-$("accountsGrid").addEventListener("click", (e) => {
-  const moreBtn = e.target.closest("button[data-account-more]");
-  if (!moreBtn) return;
-  e.stopPropagation();
-  const acc = state.accounts.find((a) => a.steam_id === moreBtn.dataset.accountMore);
-  if (!acc) return;
-  const r = moreBtn.getBoundingClientRect();
-  openAccountMenu(acc, r.left, r.bottom + 4);
-});
-
-$("accountsGrid").addEventListener("contextmenu", (e) => {
-  const card = e.target.closest(".account-card[data-steam-id]");
-  if (!card) return;
+// Global right-click handling: disable native WebView/browser context menu everywhere except inputs
+document.addEventListener("contextmenu", (e) => {
+  if (e.target.closest("input, textarea")) return;
   e.preventDefault();
-  const acc = state.accounts.find((a) => a.steam_id === card.dataset.steamId);
-  if (acc) openAccountMenu(acc, e.clientX, e.clientY);
+
+  const accCard = e.target.closest(".account-card[data-steam-id]");
+  if (accCard) {
+    const acc = state.accounts.find((a) => a.steam_id === accCard.dataset.steamId);
+    if (acc) openAccountMenu(acc, e.clientX, e.clientY);
+    return;
+  }
+
+  const gameCard = e.target.closest(".game-card[data-appid]");
+  if (gameCard) {
+    const game = state.libraryGames.find((g) => g.app_id === Number(gameCard.dataset.appid));
+    if (game) openGameMenu(game, e.clientX, e.clientY);
+    return;
+  }
+
+  const idleCard = e.target.closest(".idle-card[data-appid]");
+  if (idleCard) {
+    const appId = Number(idleCard.dataset.appid);
+    const game = state.savedIdleGames.find((g) => g.app_id === appId);
+    if (game) {
+      const running = state.runningIdle.find((r) => r.app_id === appId);
+      openIdleMenu(game, running, e.clientX, e.clientY);
+    }
+    return;
+  }
+
+  hideContextMenu();
 });
 
+// Account card events (double-click to switch; right-click handled globally)
 $("accountsGrid").addEventListener("dblclick", async (e) => {
-  if (e.target.closest("button[data-account-more]")) return;
   const card = e.target.closest(".account-card[data-steam-id]");
   if (!card) return;
   const acc = state.accounts.find((a) => a.steam_id === card.dataset.steamId);
@@ -750,31 +806,30 @@ $("btnSaveRemark").addEventListener("click", async () => {
   }
 });
 
-// Library card events (click / ⋯ / right-click opens Fluent action menu)
+// Library card events (right-click opens menu; double-click launches installed game)
 $("btnLoadLibrary").addEventListener("click", loadLibrary);
 $("inputSearchLibrary").addEventListener("input", renderLibrary);
-$("chkOnlyInstalled").addEventListener("change", renderLibrary);
-
-$("libraryGrid").addEventListener("click", (e) => {
-  const moreBtn = e.target.closest("button[data-game-more]");
-  const card = e.target.closest(".game-card[data-appid]");
-  if (!card) return;
-  const game = state.libraryGames.find((g) => g.app_id === Number(card.dataset.appid));
-  if (!game) return;
-  if (moreBtn) {
-    const r = moreBtn.getBoundingClientRect();
-    openGameMenu(game, r.left, r.bottom + 4);
-  } else {
-    openGameMenu(game, e.clientX, e.clientY);
-  }
+$("libraryFilter").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-filter]");
+  if (!btn) return;
+  state.libraryFilter = btn.dataset.filter;
+  $("libraryFilter").querySelectorAll(".seg-btn").forEach((b) => {
+    b.classList.toggle("active", b === btn);
+  });
+  renderLibrary();
 });
 
-$("libraryGrid").addEventListener("contextmenu", (e) => {
+$("libraryGrid").addEventListener("dblclick", async (e) => {
   const card = e.target.closest(".game-card[data-appid]");
   if (!card) return;
-  e.preventDefault();
   const game = state.libraryGames.find((g) => g.app_id === Number(card.dataset.appid));
-  if (game) openGameMenu(game, e.clientX, e.clientY);
+  if (game && game.installed) {
+    try {
+      await invoke("launch_steam_game", { appId: game.app_id });
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  }
 });
 
 // Achievements modal events
@@ -864,21 +919,6 @@ $("cloudList").addEventListener("click", async (e) => {
 });
 
 // Idle events
-$("btnAddIdle").addEventListener("click", async () => {
-  const appId = parseInt($("inputAppId").value, 10);
-  const name = $("inputAppName").value.trim();
-  if (!appId || appId <= 0) return showToast("请输入有效的数字 AppID", "error");
-  try {
-    state.savedIdleGames = await invoke("add_idle_game", { appId, name });
-    $("inputAppId").value = "";
-    $("inputAppName").value = "";
-    renderIdleList();
-    showToast(`已添加 AppID ${appId}`, "success");
-  } catch (err) {
-    showToast(String(err), "error");
-  }
-});
-
 $("idleList").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-idle-action]");
   if (!btn) return;

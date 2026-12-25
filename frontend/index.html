@@ -4,17 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SteamQuick</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%232d7dce'/%3E%3Cstop offset='100%25' stop-color='%231a5698'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='12' y='12' width='232' height='232' rx='54' fill='url(%23g)'/%3E%3Cpath d='M94 86 C114 86 142 86 162 86 C190 86 204 108 207 146 C209 170 197 184 182 182 C169 180 160 161 149 155 C136 152 120 152 107 155 C96 161 87 180 74 182 C59 184 47 170 49 146 C52 108 66 86 94 86 Z' fill='%23fcfdff'/%3E%3Crect x='75' y='117.5' width='30' height='10' rx='4.5' fill='%232268b2'/%3E%3Crect x='85' y='107.5' width='10' height='30' rx='4.5' fill='%232268b2'/%3E%3Ccircle cx='155' cy='132' r='6.5' fill='%232268b2'/%3E%3Ccircle cx='173' cy='116' r='6.5' fill='%232268b2'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-logo">⚡</div>
-        <div>
-          <div class="brand-title">SteamQuick</div>
-          <div class="brand-sub">Steam 切号 · 游戏库 · 挂时长（关窗缩至托盘）</div>
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 256 256" width="22" height="22">
+            <path d="M94 86 C114 86 142 86 162 86 C190 86 204 108 207 146 C209 170 197 184 182 182 C169 180 160 161 149 155 C136 152 120 152 107 155 C96 161 87 180 74 182 C59 184 47 170 49 146 C52 108 66 86 94 86 Z" fill="#fcfdff"/>
+            <rect x="75" y="117.5" width="30" height="10" rx="4.5" fill="#2268b2"/>
+            <rect x="85" y="107.5" width="10" height="30" rx="4.5" fill="#2268b2"/>
+            <circle cx="155" cy="132" r="6.5" fill="#2268b2"/>
+            <circle cx="173" cy="116" r="6.5" fill="#2268b2"/>
+          </svg>
         </div>
+        <div class="brand-title">SteamQuick</div>
       </div>
 
       <div class="topbar-actions">
@@ -22,86 +28,70 @@
           <span class="dot"></span>
           <span id="steamStatusText">检测中…</span>
         </div>
-        <button id="btnSteamDir" class="btn btn-ghost" title="设置 Steam 安装目录">
-          📁 <span id="steamDirLabel">Steam 路径</span>
+        <button id="btnSteamDir" class="btn btn-ghost">
+          <span id="steamDirLabel">Steam 路径</span>
         </button>
-        <button id="btnDataDir" class="btn btn-ghost" title="打开配置、存档备份与云存档导出目录">
-          📂 数据目录
-        </button>
-        <button id="btnRefresh" class="btn btn-ghost" title="刷新状态">↻ 刷新</button>
+        <button id="btnDataDir" class="btn btn-ghost">数据目录</button>
       </div>
     </header>
 
     <nav class="tabs">
       <button class="tab active" data-tab="accounts">
-        👤 账号切换 <span id="accountCountBadge" class="badge">0</span>
+        账号切换 <span id="accountCountBadge" class="badge">0</span>
       </button>
       <button class="tab" data-tab="library">
-        🎮 游戏库 <span id="libraryCountBadge" class="badge">0</span>
+        游戏库 <span id="libraryCountBadge" class="badge">0</span>
       </button>
       <button class="tab" data-tab="idle">
-        ⏱ 挂时长 <span id="idleRunningBadge" class="badge badge-accent">0</span>
+        挂时长 <span id="idleRunningBadge" class="badge badge-accent">0</span>
       </button>
     </nav>
 
     <main class="content">
-      <!-- 账号切换面板（C# 竖向头像卡片风格） -->
+      <!-- 账号切换面板 -->
       <section id="panel-accounts" class="panel active">
-        <div class="panel-toolbar">
-          <div class="hint">
-            双击卡片即可平滑切号；右键或点卡片右上角 <strong>⋯</strong> 可发送到桌面快捷方式（双击免开本软件直切）。
-          </div>
-          <button id="btnNewAccount" class="btn btn-primary btn-sm">＋ 登录新账号</button>
-        </div>
-
         <div id="accountsError" class="alert hidden"></div>
         <div id="accountsGrid" class="accounts-wrap"></div>
       </section>
 
-      <!-- 游戏库面板（C# 竖版封面海报卡片风格） -->
+      <!-- 游戏库面板 -->
       <section id="panel-library" class="panel">
         <div class="library-toolbar">
           <input id="inputSearchLibrary" type="text" placeholder="搜索游戏名或 AppID…" class="input input-search" />
-          <label class="checkbox-label">
-            <input id="chkOnlyInstalled" type="checkbox" /> 仅已安装
-          </label>
+          <div id="libraryFilter" class="segmented" role="tablist">
+            <button type="button" class="seg-btn active" data-filter="all">全部</button>
+            <button type="button" class="seg-btn" data-filter="installed">已安装</button>
+          </div>
           <div class="spacer"></div>
-          <button id="btnLoadLibrary" class="btn btn-primary btn-sm">↻ 扫描游戏库</button>
+          <button id="btnLoadLibrary" class="btn btn-primary btn-sm">扫描游戏库</button>
         </div>
 
         <div id="libraryNote" class="alert hidden"></div>
         <div id="libraryGrid" class="library-wrap"></div>
       </section>
 
-      <!-- 挂时长面板（卡片风格） -->
+      <!-- 挂时长面板 -->
       <section id="panel-idle" class="panel">
-        <div class="idle-add-bar">
-          <input id="inputAppId" type="number" min="1" placeholder="输入 Steam AppID（如 730）" class="input input-appid" />
-          <input id="inputAppName" type="text" placeholder="游戏名称（可选）" class="input input-name" />
-          <button id="btnAddIdle" class="btn btn-primary btn-sm">＋ 添加</button>
+        <div class="idle-toolbar">
+          <span class="idle-summary">挂机列表 <small id="idleCountText" class="muted"></small></span>
           <div class="spacer"></div>
-          <button id="btnStartAll" class="btn btn-secondary btn-sm">▶ 全部开始</button>
-          <button id="btnStopAll" class="btn btn-danger btn-sm">■ 全部停止</button>
+          <button id="btnStartAll" class="btn btn-secondary btn-sm">全部开始</button>
+          <button id="btnStopAll" class="btn btn-danger btn-sm">全部停止</button>
         </div>
 
-        <div class="section-header">
-          <span>挂机列表 <small id="idleCountText" class="muted"></small></span>
-          <span class="muted">关窗自动缩至托盘后台挂机 · 右键托盘可退出</span>
-        </div>
         <div id="idleList" class="idle-wrap"></div>
       </section>
     </main>
   </div>
 
-  <!-- 通用卡片浮层菜单（右键 / ⋯ 按钮共用） -->
+  <!-- 通用卡片右键菜单 -->
   <div id="contextMenu" class="context-menu hidden"></div>
 
   <!-- Steam 路径设置弹窗 -->
   <div id="modalSteamDir" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-title">设置 Steam 安装目录</div>
-      <p class="modal-desc">填写包含 <code>steam.exe</code> 的目录（如 <code>C:\Program Files (x86)\Steam</code>），或粘贴 <code>steam.exe</code> 完整路径。</p>
-      <input id="inputSteamDir" type="text" class="input input-full" placeholder="例如 D:\Steam" />
+      <input id="inputSteamDir" type="text" class="input input-full" placeholder="C:\Program Files (x86)\Steam" />
       <div class="modal-actions">
         <button id="btnCancelSteamDir" class="btn btn-ghost">取消</button>
         <button id="btnSaveSteamDir" class="btn btn-primary">保存</button>
@@ -133,11 +123,11 @@
         <button id="btnCloseAch" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <div class="modal-toolbar">
-        <input id="inputSearchAch" type="text" placeholder="搜索成就名称或描述…" class="input input-search" />
+        <input id="inputSearchAch" type="text" placeholder="搜索成就…" class="input input-search" />
         <div class="spacer"></div>
         <button id="btnAchSelectAll" class="btn btn-secondary btn-sm">全部勾选</button>
         <button id="btnAchClearAll" class="btn btn-secondary btn-sm">全部取消</button>
-        <button id="btnAchSave" class="btn btn-primary btn-sm">💾 保存更改</button>
+        <button id="btnAchSave" class="btn btn-primary btn-sm">保存更改</button>
       </div>
       <div id="achList" class="modal-scroll-list"></div>
     </div>
@@ -154,10 +144,10 @@
         <button id="btnCloseCloud" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <div class="cloud-upload-bar">
-        <input id="inputCloudRemoteName" type="text" placeholder="云端文件名（如 save01.dat）" class="input input-cloud-name" />
-        <input id="inputCloudLocalPath" type="text" placeholder="本地文件完整路径（用于上传覆盖）" class="input input-cloud-path" />
-        <button id="btnCloudUpload" class="btn btn-primary btn-sm">⬆ 上传</button>
-        <button id="btnCloudRefresh" class="btn btn-ghost btn-sm">↻ 刷新</button>
+        <input id="inputCloudRemoteName" type="text" placeholder="云端文件名" class="input input-cloud-name" />
+        <input id="inputCloudLocalPath" type="text" placeholder="本地文件路径" class="input input-cloud-path" />
+        <button id="btnCloudUpload" class="btn btn-primary btn-sm">上传</button>
+        <button id="btnCloudRefresh" class="btn btn-ghost btn-sm">刷新</button>
       </div>
       <div id="cloudList" class="modal-scroll-list"></div>
     </div>

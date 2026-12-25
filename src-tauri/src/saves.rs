@@ -57,7 +57,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64
 }
 
 /// Backs up local save files (Steam userdata/<id32>/<appid>/remote + UFS savefile directories)
-/// into `%APPDATA%\SteamQuick\backups\<appid>_<timestamp>\`.
+/// into `<exe_dir>\data\backups\<appid>_<timestamp>\`.
 pub fn backup_game_saves(
     steam_dir: &Path,
     steam_id64: Option<&str>,
