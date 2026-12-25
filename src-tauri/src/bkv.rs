@@ -163,21 +163,12 @@ pub fn load_binary_kv_file(path: &Path) -> Result<BkvValue, String> {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SaveFileRule {
-    pub root: String,
-    pub path: String,
-    pub pattern: String,
-    pub recursive: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct AppInfoEntry {
     pub app_id: u32,
     pub name: String,
     pub app_type: String,
     pub has_cloud: bool,
     pub cloud_quota: i64,
-    pub save_rules: Vec<SaveFileRule>,
 }
 
 fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
@@ -222,42 +213,12 @@ fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
         .unwrap_or(0) as i64;
     let has_cloud = cloud_quota > 0;
 
-    let mut save_rules = Vec::new();
-    if let Some(savefiles) = ufs.and_then(|u| u.get_ci("savefiles")).and_then(|s| s.as_table()) {
-        for (_, rule_val) in savefiles {
-            if let Some(root_name) = rule_val.get_ci("root").and_then(|v| v.as_str()) {
-                let path = rule_val
-                    .get_ci("path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let pattern = rule_val
-                    .get_ci("pattern")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("*")
-                    .to_string();
-                let recursive = rule_val
-                    .get_ci("recursive")
-                    .and_then(|v| v.as_i32())
-                    .unwrap_or(0)
-                    != 0;
-                save_rules.push(SaveFileRule {
-                    root: root_name.to_string(),
-                    path,
-                    pattern,
-                    recursive,
-                });
-            }
-        }
-    }
-
     Some(AppInfoEntry {
         app_id,
         name,
         app_type,
         has_cloud,
         cloud_quota,
-        save_rules,
     })
 }
 

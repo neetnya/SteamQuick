@@ -3,16 +3,14 @@
 mod bkv;
 mod config;
 mod idle;
-mod saves;
 mod shortcut;
 mod steam;
 mod steam_api;
 mod vdf;
 
-use bkv::{read_all_appinfo, AppInfoEntry};
+use bkv::read_all_appinfo;
 use config::{app_data_dir, load_config, save_config, AppConfig, SavedIdleGame};
 use idle::{IdleManager, RunningIdleInfo};
-use saves::BackupResult;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -38,7 +36,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 struct AppState {
     config: Mutex<AppConfig>,
     idle: Mutex<IdleManager>,
-    appinfo_cache: Mutex<HashMap<u32, AppInfoEntry>>,
 }
 
 #[derive(Serialize)]
@@ -317,10 +314,6 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
         .collect();
 
     let appinfo = read_all_appinfo(&steam_dir).unwrap_or_default();
-    {
-        let mut cache = state.appinfo_cache.lock().unwrap();
-        *cache = appinfo.clone();
-    }
 
     let mut owned_set: Option<HashSet<u32>> = None;
     let mut note: Option<String> = None;
@@ -531,38 +524,6 @@ fn delete_cloud_file(
 }
 
 #[tauri::command]
-fn backup_local_saves(
-    app_id: u32,
-    install_path: Option<String>,
-    state: State<AppState>,
-) -> Result<BackupResult, String> {
-    let cfg = state.config.lock().unwrap().clone();
-    let steam_dir = steam::resolve_steam_dir(cfg.steam_dir.as_deref())
-        .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
-    let recent_steam_id = steam::list_accounts(&steam_dir, &cfg.remarks)
-        .ok()
-        .and_then(|list| list.into_iter().find(|a| a.most_recent))
-        .map(|a| a.steam_id);
-
-    let rules = state
-        .appinfo_cache
-        .lock()
-        .unwrap()
-        .get(&app_id)
-        .map(|e| e.save_rules.clone())
-        .unwrap_or_default();
-
-    let inst_buf = install_path.map(PathBuf::from);
-    saves::backup_game_saves(
-        &steam_dir,
-        recent_steam_id.as_deref(),
-        app_id,
-        inst_buf.as_deref(),
-        &rules,
-    )
-}
-
-#[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     let target = if p.is_file() {
@@ -696,7 +657,6 @@ fn main() {
     let app_state = AppState {
         config: Mutex::new(load_config()),
         idle: Mutex::new(IdleManager::default()),
-        appinfo_cache: Mutex::new(HashMap::new()),
     };
 
     let app = tauri::Builder::default()
@@ -776,7 +736,6 @@ fn main() {
             download_cloud_file,
             upload_cloud_file,
             delete_cloud_file,
-            backup_local_saves,
             open_folder,
             open_app_data_dir,
             add_idle_game,

@@ -428,21 +428,6 @@ function openGameMenu(game, x, y) {
     label: "Steam 云存档管理",
     onClick: () => openCloudModal(game.app_id, game.name),
   });
-  items.push({
-    label: "一键备份本地存档",
-    onClick: async () => {
-      try {
-        const res = await invoke("backup_local_saves", {
-          appId: game.app_id,
-          installPath: game.install_path || null,
-        });
-        showToast(`已备份 ${res.files_copied} 个文件 (${formatBytes(res.total_bytes)})`, "success");
-        await invoke("open_folder", { path: res.backup_dir });
-      } catch (err) {
-        showToast(String(err), "error");
-      }
-    },
-  });
   if (game.installed && game.install_path) {
     items.push({ sep: true });
     items.push({

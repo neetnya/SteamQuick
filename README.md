@@ -15,7 +15,6 @@
      - 加入挂机列表
      - **成就管理（解锁 / 反解锁）**：隔离短生命周期子进程直连 `steamclient64.dll`（`ISteamUserStats011`），自动识别受保护成就。
      - **Steam 云存档管理**：直连 `ISteamRemoteStorage012`，支持查看配额、导出到本地、上传覆盖与删除云端文件。
-     - **本地存档一键备份**：按 Steam `userdata` 与 `ufs.savefiles` 规则备份到 `data\backups\`。
      - 打开游戏安装目录。
 3. **挂时长 & 系统托盘后台常驻**
    - 从游戏库右键加入挂机列表，卡片式展示实时挂机计时，支持单卡启停与一键全部开始 / 停止。
@@ -29,7 +28,6 @@
 
 - `data\config.json`：Steam 路径、账号备注与挂机列表
 - `data\icons\`：桌面快捷方式生成的账号 `.ico` 图标
-- `data\backups\`：本地游戏存档备份
 - `data\cloud_exports\`：导出的 Steam 云存档文件
 
 ## 构建方法（无需 Node.js）
@@ -47,7 +45,7 @@ cargo build --release
 
 本项目使用 **Rust + Tauri v2** 从零独立实现，不包含任何第三方项目的原始源码或二进制文件。在设计与实现 Steam 本地交互细节时参考了以下开源项目的公开实现思路：
 
-- [BeyondDimension/SteamTools (Watt Toolkit)](https://github.com/BeyondDimension/SteamTools)（GPLv3）—— 参考了 Steam 切号流程、`appinfo.vdf` 二进制格式解析细节及本地存档路径规则。
+- [BeyondDimension/SteamTools (Watt Toolkit)](https://github.com/BeyondDimension/SteamTools)（GPLv3）—— 参考了 Steam 切号流程及 `appinfo.vdf` 二进制格式解析细节。
 - [gibbed/SteamAchievementManager (SAM)](https://github.com/gibbed/SteamAchievementManager)（zlib License）—— 参考了 Steam 客户端 `steamclient64.dll` 原生接口（`ISteamClient018` / `ISteamUserStats011` / `ISteamRemoteStorage012`）与回调结构定义。
 
 ## 开源协议
