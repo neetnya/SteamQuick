@@ -211,8 +211,10 @@ code {
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 20px 28px;
+  padding: 16px 20px 20px;
   overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
 }
 
 body.modal-open .content {
@@ -224,13 +226,16 @@ body.modal-open .content {
 }
 
 .panel.active {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
 }
 
 .library-toolbar, .idle-toolbar, .modal-toolbar, .cloud-upload-bar {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 36px;
   margin-bottom: 14px;
   flex-wrap: wrap;
 }
@@ -345,13 +350,16 @@ body.modal-open .content {
 }
 
 .alert {
-  padding: 10px 14px;
+  min-height: 36px;
+  padding: 7px 14px;
   border-radius: 8px;
   background: var(--warning-soft);
   border: 1px solid rgba(180, 83, 9, 0.25);
   color: #92400e;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
   font-size: 12.5px;
+  display: flex;
+  align-items: center;
 }
 
 .hidden {
@@ -804,10 +812,23 @@ body.modal-open .content {
 .idle-timer { color: var(--success); font-family: Consolas, monospace; font-weight: 600; font-size: 12.5px; margin-left: 8px; }
 .idle-controls { display: flex; align-items: center; gap: 8px; }
 
+.accounts-wrap:has(> .empty-state),
+.library-wrap:has(> .empty-state),
+.idle-wrap:has(> .empty-state) {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+}
+
 .empty-state {
   grid-column: 1 / -1;
+  flex: 1;
   width: 100%;
+  min-height: 160px;
   padding: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   color: var(--muted);
   background: var(--surface);

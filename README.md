@@ -1,6 +1,6 @@
 # SteamQuick
 
-基于 **Rust + Tauri v2** 从零打造的超轻量 Steam 本地实用工具（Windows x64 单文件绿色版，约 3.5 MB，零外部 DLL、零运行时依赖，所有数据便携存放在 `exe` 同目录 `data\` 下）。
+基于 **Rust + Tauri v2** 从零打造的超轻量 Steam 本地实用工具。
 
 ## 核心功能
 
@@ -25,7 +25,7 @@
 
 ## 便携数据目录
 
-程序不向 `%APPDATA%` 写入配置，所有运行数据均存放在 `steam-quick.exe` 同级 `data\` 目录中：
+所有运行数据均存放在 `steam-quick.exe` 同级 `data\` 目录中：
 
 - `data\config.json`：Steam 路径、账号备注与挂机列表
 - `data\icons\`：桌面快捷方式生成的账号 `.ico` 图标
