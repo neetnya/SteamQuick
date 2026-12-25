@@ -239,11 +239,14 @@ fn read_appinfo_file(path: &Path, out: &mut HashMap<u32, AppInfoEntry>) -> Resul
             .map_err(|e| e.to_string())?;
     }
 
-    let skip_header: i64 = if magic == MAGIC_V2 || magic == MAGIC_V3 {
+    let skip_header: usize = if magic == MAGIC_V2 || magic == MAGIC_V3 {
         16 + 20 + 4 + 20
     } else {
         16 + 20 + 4
     };
+
+    const MAX_ENTRY_SIZE: usize = 64 * 1024 * 1024;
+    let mut entry_buf: Vec<u8> = Vec::with_capacity(16 * 1024);
 
     loop {
         let Some(app_id) = read_u32(&mut r) else {
@@ -255,19 +258,24 @@ fn read_appinfo_file(path: &Path, out: &mut HashMap<u32, AppInfoEntry>) -> Resul
         let Some(size) = read_u32(&mut r) else {
             break;
         };
-        let entry_start = r.stream_position().map_err(|e| e.to_string())?;
-        let next_entry = entry_start + size as u64;
-
-        if r.seek(SeekFrom::Current(skip_header)).is_ok() {
-            if let Some(table) = read_bkv_table(&mut r, string_pool.as_deref(), 0) {
+        let size = size as usize;
+        if size > MAX_ENTRY_SIZE {
+            if r.seek_relative(size as i64).is_err() {
+                break;
+            }
+            continue;
+        }
+        entry_buf.resize(size, 0);
+        if r.read_exact(&mut entry_buf).is_err() {
+            break;
+        }
+        if size > skip_header {
+            let mut slice = &entry_buf[skip_header..];
+            if let Some(table) = read_bkv_table(&mut slice, string_pool.as_deref(), 0) {
                 if let Some(entry) = extract_app_entry(app_id, &table) {
                     out.insert(app_id, entry);
                 }
             }
-        }
-
-        if r.seek(SeekFrom::Start(next_entry)).is_err() {
-            break;
         }
     }
 

@@ -317,7 +317,8 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
     let mut owned_set: Option<HashSet<u32>> = None;
     let mut note: Option<String> = None;
 
-    if !appinfo.is_empty() && steam::is_steam_running() {
+    let steam_running = steam::is_steam_running();
+    if !appinfo.is_empty() && steam_running {
         let all_ids: Vec<u32> = appinfo.keys().copied().collect();
         match invoke_steam_op::<Vec<u32>>(
             &SteamOpRequest::FilterOwned { app_ids: all_ids },
@@ -330,7 +331,7 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                 note = Some(format!("当前仅显示已安装游戏（读取完整库失败: {err}）"));
             }
         }
-    } else if !steam::is_steam_running() {
+    } else if !steam_running {
         note = Some("Steam 未运行：当前仅显示本机已安装游戏；启动并登录 Steam 后可扫描账号全部已拥有游戏（含未安装）".to_string());
     }
 
@@ -341,20 +342,7 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
         for &id in owned {
             if let Some(entry) = appinfo.get(&id) {
                 let inst = installed_map.get(&id);
-                let install_path = inst.and_then(|i| {
-                    if i.install_dir.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            steam_dir
-                                .join("steamapps")
-                                .join("common")
-                                .join(&i.install_dir)
-                                .to_string_lossy()
-                                .to_string(),
-                        )
-                    }
-                });
+                let install_path = inst.and_then(|i| i.install_path.clone());
                 seen.insert(id);
                 games.push(LibraryGameItem {
                     app_id: id,
@@ -376,18 +364,7 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                 app_id: g.app_id,
                 name: info.map(|i| i.name.clone()).unwrap_or(g.name),
                 installed: true,
-                install_path: if g.install_dir.is_empty() {
-                    None
-                } else {
-                    Some(
-                        steam_dir
-                            .join("steamapps")
-                            .join("common")
-                            .join(&g.install_dir)
-                            .to_string_lossy()
-                            .to_string(),
-                    )
-                },
+                install_path: g.install_path,
                 app_type: info
                     .map(|i| i.app_type.clone())
                     .unwrap_or_else(|| "game".to_string()),

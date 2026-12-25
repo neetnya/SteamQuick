@@ -17,7 +17,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CB_USER_STATS_RECEIVED: c_int = 1101;
 const CB_USER_STATS_STORED: c_int = 1102;
 
-#[repr(C, packed)]
+// Matches Steam's CallbackMsg_t (#pragma pack(8) on Win64: 24 bytes)
+#[repr(C)]
 struct CallbackMessage {
     user: c_int,
     id: c_int,
@@ -285,9 +286,9 @@ fn read_schema_achievements(steam_dir: &Path, app_id: u32) -> Vec<(String, Strin
     let mut out = Vec::new();
     for (_, stat_val) in stats {
         let typ = stat_val
-            .get_ci("type")
-            .or_else(|| stat_val.get_ci("type_int"))
+            .get_ci("type_int")
             .and_then(|v| v.as_i32())
+            .or_else(|| stat_val.get_ci("type").and_then(|v| v.as_i32()))
             .unwrap_or(0);
         // 4 = Achievements, 5 = GroupAchievements
         if typ != 4 && typ != 5 {

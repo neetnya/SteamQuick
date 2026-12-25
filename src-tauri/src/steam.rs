@@ -39,7 +39,7 @@ pub struct SteamAccountInfo {
 pub struct InstalledGame {
     pub app_id: u32,
     pub name: String,
-    pub install_dir: String,
+    pub install_path: Option<String>,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -528,11 +528,22 @@ pub fn list_installed_games(steam_dir: &Path) -> Result<Vec<InstalledGame>, Stri
             let install_dir = app_state
                 .get_str_ci("installdir")
                 .unwrap_or("")
-                .to_string();
+                .trim();
+            let install_path = if install_dir.is_empty() {
+                None
+            } else {
+                Some(
+                    steamapps
+                        .join("common")
+                        .join(install_dir)
+                        .to_string_lossy()
+                        .to_string(),
+                )
+            };
             games.push(InstalledGame {
                 app_id,
                 name,
-                install_dir,
+                install_path,
             });
         }
     }
