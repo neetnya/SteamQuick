@@ -103,13 +103,28 @@ pub fn run_idle_worker(app_id: u32, custom_steam_dir: Option<&str>) -> i32 {
         println!("READY");
         let _ = std::io::stdout().flush();
 
-        // Block until parent closes stdin or exits
-        let mut buf = [0u8; 64];
-        let mut stdin = std::io::stdin();
+        // Wait until parent closes stdin OR Steam client exits
+        let (eof_tx, eof_rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let mut stdin = std::io::stdin();
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let _ = eof_tx.send(());
+        });
+
         loop {
-            match stdin.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            match eof_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !is_steam_running() {
+                        break;
+                    }
+                }
             }
         }
 

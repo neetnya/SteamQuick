@@ -24,18 +24,20 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, HWND};
+use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, MessageBoxW, SetForegroundWindow,
+    ShowWindow, MB_ICONERROR, MB_OK, SW_RESTORE,
 };
 
 struct AppState {
     config: Arc<Mutex<AppConfig>>,
     idle: Arc<Mutex<IdleManager>>,
+    last_tray_sig: Arc<Mutex<String>>,
 }
 
 async fn run_blocking<F, R>(f: F) -> Result<R, String>
@@ -86,6 +88,43 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
+fn show_error_dialog(title: &str, message: &str) {
+    unsafe {
+        let title_w = to_wide(title);
+        let msg_w = to_wide(message);
+        MessageBoxW(
+            None,
+            PCWSTR(msg_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+struct EnumActivateCtx {
+    pids: HashSet<u32>,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_find_own_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut EnumActivateCtx);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if !ctx.pids.contains(&pid) {
+        return BOOL(1);
+    }
+    let mut buf = [0u16; 64];
+    let len = GetWindowTextW(hwnd, &mut buf);
+    if len > 0 {
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        if title == "SteamQuick" {
+            ctx.found = Some(hwnd);
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
 /// Ensures only one GUI instance runs; if another instance exists, brings its window to front.
 fn acquire_single_instance_or_activate() -> bool {
     unsafe {
@@ -94,10 +133,26 @@ fn acquire_single_instance_or_activate() -> bool {
             return true;
         };
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let title = to_wide("SteamQuick");
-            if let Ok(hwnd) = FindWindowW(None, PCWSTR(title.as_ptr())) {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+            let my_pid = std::process::id();
+            let exe_name = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+            if let Some(exe) = exe_name {
+                let pids: HashSet<u32> = steam::find_pids_by_name(&exe)
+                    .into_iter()
+                    .filter(|&p| p != my_pid)
+                    .collect();
+                if !pids.is_empty() {
+                    let mut ctx = EnumActivateCtx { pids, found: None };
+                    let _ = EnumWindows(
+                        Some(enum_find_own_window),
+                        LPARAM(&mut ctx as *mut EnumActivateCtx as isize),
+                    );
+                    if let Some(hwnd) = ctx.found {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
             }
             return false;
         }
@@ -190,11 +245,30 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .build()
 }
 
+fn accounts_tray_signature(accounts: &[SteamAccountInfo]) -> String {
+    let mut sig = String::new();
+    for acc in accounts {
+        sig.push_str(&acc.steam_id);
+        sig.push('|');
+        sig.push_str(&acc.account_name);
+        sig.push('|');
+        sig.push_str(&acc.persona_name);
+        sig.push('|');
+        sig.push_str(&acc.remark);
+        sig.push('\n');
+    }
+    sig
+}
+
 #[tauri::command]
-async fn get_status(state: State<'_, AppState>) -> Result<StatusPayload, String> {
+async fn get_status(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatusPayload, String> {
     let config = Arc::clone(&state.config);
     let idle = Arc::clone(&state.idle);
-    run_blocking(move || {
+    let last_tray_sig = Arc::clone(&state.last_tray_sig);
+    let (payload, should_rebuild_tray) = run_blocking(move || {
         let cfg = config.lock().unwrap().clone();
         let steam_dir = steam::resolve_steam_dir(cfg.steam_dir.as_deref());
         let steam_running = steam::is_steam_running();
@@ -210,6 +284,17 @@ async fn get_status(state: State<'_, AppState>) -> Result<StatusPayload, String>
             ),
         };
 
+        let new_sig = accounts_tray_signature(&accounts);
+        let should_rebuild_tray = {
+            let mut prev = last_tray_sig.lock().unwrap();
+            if *prev != new_sig {
+                *prev = new_sig;
+                true
+            } else {
+                false
+            }
+        };
+
         let running_idle = idle.lock().unwrap().list_running();
         let saved_idle_games: Vec<SavedIdleGamePayload> = cfg
             .idle_games
@@ -223,16 +308,29 @@ async fn get_status(state: State<'_, AppState>) -> Result<StatusPayload, String>
             })
             .collect();
 
-        Ok(StatusPayload {
-            steam_dir: steam_dir.map(|p| p.to_string_lossy().to_string()),
-            steam_running,
-            accounts,
-            accounts_error,
-            saved_idle_games,
-            running_idle,
-        })
+        Ok((
+            StatusPayload {
+                steam_dir: steam_dir.map(|p| p.to_string_lossy().to_string()),
+                steam_running,
+                accounts,
+                accounts_error,
+                saved_idle_games,
+                running_idle,
+            },
+            should_rebuild_tray,
+        ))
     })
-    .await
+    .await?;
+
+    if should_rebuild_tray {
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            if let Ok(menu) = build_tray_menu(&app) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+    }
+
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -266,7 +364,14 @@ async fn switch_steam_account(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    run_blocking(move || steam::switch_account(&account_name, custom_dir.as_deref())).await
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        // Stop running idle processes before shutting down Steam so they don't become zombies
+        let detached = idle.lock().unwrap().detach_all();
+        idle::terminate_entries(detached);
+        steam::switch_account(&account_name, custom_dir.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -275,11 +380,17 @@ async fn delete_steam_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
+    let config = Arc::clone(&state.config);
     run_blocking(move || {
+        let custom_dir = config.lock().unwrap().steam_dir.clone();
         let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
             .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
-        steam::delete_account_from_vdf(&steam_dir, &steam_id)
+        steam::delete_account_from_vdf(&steam_dir, &steam_id)?;
+        let mut cfg = config.lock().unwrap();
+        if cfg.remarks.remove(&steam_id).is_some() {
+            let _ = save_config(&cfg);
+        }
+        Ok(())
     })
     .await?;
     if let Some(tray) = app.tray_by_id("main-tray") {
@@ -618,7 +729,7 @@ fn main() {
         let cfg = load_config();
         let steam_dir = parse_cli_flag(&args, "--steam-dir").or(cfg.steam_dir);
         if let Err(err) = steam::switch_account(&account, steam_dir.as_deref()) {
-            eprintln!("切换账号失败: {err}");
+            show_error_dialog("SteamQuick 切换账号失败", &err);
             std::process::exit(1);
         }
         return;
@@ -649,6 +760,7 @@ fn main() {
     let app_state = AppState {
         config: Arc::new(Mutex::new(load_config())),
         idle: Arc::new(Mutex::new(IdleManager::default())),
+        last_tray_sig: Arc::new(Mutex::new(String::new())),
     };
 
     let app = tauri::Builder::default()
@@ -656,7 +768,6 @@ fn main() {
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
                 apply_light_titlebar(&win);
-                let _ = win.center();
             }
             let menu = build_tray_menu(app.handle())?;
             let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -697,11 +808,22 @@ fn main() {
                         app.exit(0);
                     } else if let Some(account) = id.strip_prefix("switch::") {
                         let account = account.to_string();
-                        let custom_dir = app
-                            .try_state::<AppState>()
+                        let state = app.try_state::<AppState>();
+                        let custom_dir = state
+                            .as_ref()
                             .and_then(|s| s.config.lock().ok().and_then(|c| c.steam_dir.clone()));
+                        let idle = state.as_ref().map(|s| Arc::clone(&s.idle));
                         std::thread::spawn(move || {
-                            let _ = steam::switch_account(&account, custom_dir.as_deref());
+                            if let Some(idle_mgr) = idle {
+                                let detached = idle_mgr
+                                    .lock()
+                                    .map(|mut m| m.detach_all())
+                                    .unwrap_or_default();
+                                idle::terminate_entries(detached);
+                            }
+                            if let Err(err) = steam::switch_account(&account, custom_dir.as_deref()) {
+                                show_error_dialog("SteamQuick 切换账号失败", &err);
+                            }
                         });
                     }
                 });

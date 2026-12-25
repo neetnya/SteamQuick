@@ -149,7 +149,7 @@ pub fn resolve_steam_dir(custom: Option<&str>) -> Option<PathBuf> {
     None
 }
 
-fn find_pids_by_name(target_lower: &str) -> Vec<u32> {
+pub fn find_pids_by_name(target_lower: &str) -> Vec<u32> {
     let mut pids = Vec::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -187,7 +187,7 @@ pub fn is_steam_running() -> bool {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Gracefully asks Steam to shut down (`steam.exe -shutdown`) so cloud saves finish syncing,
-/// waits up to 3.5s, and only force-terminates as a fallback.
+/// waits up to 10s, and only force-terminates as a fallback.
 pub fn shutdown_steam_gracefully(steam_dir: Option<&Path>) {
     if !is_steam_running() {
         return;
@@ -200,7 +200,7 @@ pub fn shutdown_steam_gracefully(steam_dir: Option<&Path>) {
                 .arg("-shutdown")
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
-            let deadline = Instant::now() + Duration::from_millis(3500);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 if !is_steam_running() {
                     return;
@@ -210,22 +210,46 @@ pub fn shutdown_steam_gracefully(steam_dir: Option<&Path>) {
         }
     }
 
-    // Fallback: force terminate if Steam didn't exit within timeout
+    // Fallback: terminate all matching processes first, then wait with a shared deadline
+    let mut handles = Vec::new();
     for target in ["steam.exe", "steamwebhelper.exe"] {
         for pid in find_pids_by_name(target) {
             unsafe {
                 if let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid)
                 {
                     let _ = TerminateProcess(handle, 0);
-                    let _ = WaitForSingleObject(handle, 3000);
-                    let _ = CloseHandle(handle);
+                    handles.push(handle);
                 }
             }
         }
     }
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    for handle in handles {
+        unsafe {
+            let remaining_ms = wait_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u32;
+            if remaining_ms > 0 {
+                let _ = WaitForSingleObject(handle, remaining_ms);
+            }
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+fn write_vdf_safely(vdf_path: &Path, content: &str) -> Result<(), String> {
+    let bak = vdf_path.with_extension("vdf.bak");
+    if !bak.exists() && vdf_path.exists() {
+        let _ = fs::copy(vdf_path, &bak);
+    }
+    crate::config::atomic_write(vdf_path, content.as_bytes())
+        .map_err(|e| format!("写回 loginusers.vdf 失败: {e}"))
 }
 
 pub fn delete_account_from_vdf(steam_dir: &Path, target_steam_id: &str) -> Result<(), String> {
+    if is_steam_running() {
+        return Err("请先关闭 Steam 后再删除本地账号记录（否则 Steam 退出时会自动写回）".to_string());
+    }
     let vdf_path = steam_dir.join("config").join("loginusers.vdf");
     if !vdf_path.exists() {
         return Err("未找到 loginusers.vdf".to_string());
@@ -236,8 +260,7 @@ pub fn delete_account_from_vdf(steam_dir: &Path, target_steam_id: &str) -> Resul
     if let Some(users_obj) = root.get_obj_ci_mut("users") {
         users_obj.entries.retain(|(id, _)| id != target_steam_id);
     }
-    fs::write(&vdf_path, serialize_vdf(&root))
-        .map_err(|e| format!("写回 loginusers.vdf 失败: {e}"))
+    write_vdf_safely(&vdf_path, &serialize_vdf(&root))
 }
 
 pub fn set_auto_login_user(account_name: &str) -> Result<(), String> {
@@ -315,7 +338,7 @@ pub fn update_loginusers_vdf(steam_dir: &Path, target_account: &str) -> Result<(
         }
     }
     let updated = serialize_vdf(&root);
-    fs::write(&vdf_path, updated).map_err(|e| format!("写回 loginusers.vdf 失败: {e}"))
+    write_vdf_safely(&vdf_path, &updated)
 }
 
 pub fn launch_steam(steam_dir: &Path) -> Result<(), String> {

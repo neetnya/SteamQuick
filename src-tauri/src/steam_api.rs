@@ -564,12 +564,54 @@ pub fn invoke_steam_op<T: for<'de> Deserialize<'de>>(
         let _ = stdin.write_all(payload.as_bytes());
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待 Steam 操作完成失败: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = err.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待 Steam 操作完成失败: {e}"));
+            }
+        }
+    }
+
+    let stdout_bytes = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    if timed_out {
+        return Err("Steam 操作超时（30s），请确认 Steam 客户端响应正常".to_string());
+    }
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let resp: SteamOpResponse = serde_json::from_str(stdout.trim()).map_err(|_| {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         format!("Steam 子进程异常退出: {}", stderr.trim())
     })?;
     if !resp.ok {
