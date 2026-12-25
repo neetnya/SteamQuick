@@ -10,6 +10,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -32,6 +38,7 @@ pub struct SteamAccountInfo {
     pub allow_auto_login: bool,
     pub timestamp: u64,
     pub has_avatar: bool,
+    pub avatar_is_video: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -362,6 +369,258 @@ pub fn switch_account(account_name: &str, custom_steam_dir: Option<&str>) -> Res
     Ok(())
 }
 
+const ANIMATED_AVATAR_EXTS: [&str; 5] = ["gif", "webp", "png", "webm", "mp4"];
+
+struct WinHttpHandle(*mut std::ffi::c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn parse_http_url(url: &str) -> Option<(bool, String, u16, String)> {
+    let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return None;
+    };
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+    let default_port = if is_https { 443 } else { 80 };
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() => (h.to_string(), p.parse::<u16>().ok()?),
+        _ => (host_port.to_string(), default_port),
+    };
+    Some((is_https, host, port, path.to_string()))
+}
+
+fn http_get_bytes(url: &str, timeout_ms: i32, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let (is_https, host, port, path) =
+        parse_http_url(url).ok_or_else(|| format!("无效的 URL: {url}"))?;
+    unsafe {
+        let agent_w = to_wide("SteamQuick/0.1");
+        let h_session = WinHttpHandle(WinHttpOpen(
+            PCWSTR(agent_w.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if h_session.0.is_null() {
+            return Err("WinHttpOpen 失败".to_string());
+        }
+        let _ = WinHttpSetTimeouts(h_session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+
+        let host_w = to_wide(&host);
+        let h_connect = WinHttpHandle(WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0));
+        if h_connect.0.is_null() {
+            return Err("WinHttpConnect 失败".to_string());
+        }
+
+        let verb_w = to_wide("GET");
+        let path_w = to_wide(&path);
+        let flags = if is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let h_req = WinHttpHandle(WinHttpOpenRequest(
+            h_connect.0,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if h_req.0.is_null() {
+            return Err("WinHttpOpenRequest 失败".to_string());
+        }
+
+        WinHttpSendRequest(h_req.0, None, None, 0, 0, 0)
+            .map_err(|e| format!("WinHttpSendRequest 失败: {e}"))?;
+        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
+            .map_err(|e| format!("WinHttpReceiveResponse 失败: {e}"))?;
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            h_req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status_code as *mut u32 as *mut std::ffi::c_void),
+            &mut status_len,
+            std::ptr::null_mut(),
+        )
+        .map_err(|e| format!("WinHttpQueryHeaders 失败: {e}"))?;
+        if status_code != 200 {
+            return Err(format!("HTTP 状态码异常: {status_code}"));
+        }
+
+        let mut body = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(h_req.0, &mut avail)
+                .map_err(|e| format!("WinHttpQueryDataAvailable 失败: {e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(64 * 1024);
+            if body.len().saturating_add(to_read) > max_bytes {
+                return Err("响应体超出大小限制".to_string());
+            }
+            let start = body.len();
+            body.resize(start + to_read, 0);
+            let mut read: u32 = 0;
+            WinHttpReadData(
+                h_req.0,
+                body[start..].as_mut_ptr() as *mut std::ffi::c_void,
+                to_read as u32,
+                &mut read,
+            )
+            .map_err(|e| format!("WinHttpReadData 失败: {e}"))?;
+            body.truncate(start + read as usize);
+            if read == 0 {
+                break;
+            }
+        }
+        Ok(body)
+    }
+}
+
+pub fn find_cached_animated_avatar(steam_id: &str) -> Option<PathBuf> {
+    if steam_id.is_empty() || !steam_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dir = crate::config::avatars_dir();
+    for ext in ANIMATED_AVATAR_EXTS {
+        let p = dir.join(format!("{steam_id}.{ext}"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn is_video_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("webm") | Some("mp4")
+    )
+}
+
+fn infer_avatar_ext(url: &str) -> &'static str {
+    let clean = url.split('?').next().unwrap_or(url);
+    let lower = clean.to_ascii_lowercase();
+    for ext in ANIMATED_AVATAR_EXTS {
+        if lower.ends_with(&format!(".{ext}")) {
+            return ext;
+        }
+    }
+    "gif"
+}
+
+fn remove_cached_animated_avatar(steam_id: &str) -> bool {
+    let dir = crate::config::avatars_dir();
+    let mut removed = false;
+    for ext in ANIMATED_AVATAR_EXTS {
+        let p = dir.join(format!("{steam_id}.{ext}"));
+        if p.is_file() && fs::remove_file(&p).is_ok() {
+            removed = true;
+        }
+    }
+    let url_file = dir.join(format!("{steam_id}.url"));
+    if url_file.is_file() {
+        let _ = fs::remove_file(&url_file);
+    }
+    removed
+}
+
+/// Fetches Steam public miniprofile JSON for each account and caches any equipped animated avatar locally.
+/// Returns the list of steam_ids whose cached animated avatar was added, updated, or removed.
+pub fn sync_animated_avatars(steam_ids: &[String]) -> Vec<String> {
+    const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
+    let dir = crate::config::avatars_dir();
+    let mut updated = Vec::new();
+
+    for steam_id in steam_ids {
+        if steam_id.is_empty() || !steam_id.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(id64) = steam_id.parse::<u64>() else {
+            continue;
+        };
+        if id64 <= STEAM_ID64_BASE {
+            continue;
+        }
+        let account_id = id64 - STEAM_ID64_BASE;
+        let profile_url = format!("https://steamcommunity.com/miniprofile/{account_id}/json");
+        let Ok(json_bytes) = http_get_bytes(&profile_url, 6000, 512 * 1024) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes) else {
+            continue;
+        };
+        let animated_url = val
+            .get("animated_avatar")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+
+        match animated_url {
+            Some(url) => {
+                let url_file = dir.join(format!("{steam_id}.url"));
+                let cached_url = fs::read_to_string(&url_file).ok();
+                if cached_url.as_deref().map(|s| s.trim()) == Some(url)
+                    && find_cached_animated_avatar(steam_id).is_some()
+                {
+                    continue;
+                }
+                if let Ok(media_bytes) = http_get_bytes(url, 12000, 16 * 1024 * 1024) {
+                    if !media_bytes.is_empty() {
+                        let ext = infer_avatar_ext(url);
+                        let target = dir.join(format!("{steam_id}.{ext}"));
+                        for other_ext in ANIMATED_AVATAR_EXTS {
+                            if other_ext != ext {
+                                let old = dir.join(format!("{steam_id}.{other_ext}"));
+                                if old.is_file() {
+                                    let _ = fs::remove_file(&old);
+                                }
+                            }
+                        }
+                        if crate::config::atomic_write(&target, &media_bytes).is_ok() {
+                            let _ = crate::config::atomic_write(&url_file, url.as_bytes());
+                            updated.push(steam_id.clone());
+                        }
+                    }
+                }
+            }
+            None => {
+                if remove_cached_animated_avatar(steam_id) {
+                    updated.push(steam_id.clone());
+                }
+            }
+        }
+    }
+
+    updated
+}
+
 pub fn find_avatar_path(steam_dir: &Path, steam_id: &str) -> Option<PathBuf> {
     let cache = steam_dir.join("config").join("avatarcache");
     for ext in ["png", "jpg", "jpeg"] {
@@ -377,36 +636,135 @@ pub fn read_avatar_bytes(steam_dir: &Path, steam_id: &str) -> Option<(Vec<u8>, &
     if steam_id.is_empty() || !steam_id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    if let Some(anim_path) = find_cached_animated_avatar(steam_id) {
+        if let Ok(bytes) = fs::read(&anim_path) {
+            return Some((bytes, mime_from_path(&anim_path)));
+        }
+    }
     let path = find_avatar_path(steam_dir, steam_id)?;
     let bytes = fs::read(&path).ok()?;
-    let mime = match path
+    Some((bytes, mime_from_path(&path)))
+}
+
+fn mime_from_path(path: &Path) -> &'static str {
+    match path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        _ => "image/png",
-    };
-    Some((bytes, mime))
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("webm") => "video/webm",
+        Some("mp4") => "video/mp4",
+        _ => "image/jpeg",
+    }
+}
+
+fn cover_filename_priority(fname_lower: &str) -> Option<u8> {
+    if !(fname_lower.ends_with(".jpg")
+        || fname_lower.ends_with(".jpeg")
+        || fname_lower.ends_with(".png")
+        || fname_lower.ends_with(".webp"))
+    {
+        return None;
+    }
+    if fname_lower.contains("hero") || fname_lower.contains("logo") || fname_lower.contains("blur") {
+        return None;
+    }
+    let stem = fname_lower
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(fname_lower);
+    match stem {
+        "library_600x900_schinese" | "library_capsule_schinese" => Some(0),
+        "library_600x900_tchinese" | "library_capsule_tchinese" => Some(1),
+        "library_600x900" | "library_capsule" => Some(2),
+        "library_600x900_2x" | "library_capsule_2x" => Some(3),
+        s if s.starts_with("library_600x900") || s.starts_with("library_capsule") => Some(4),
+        "library_header_schinese" | "header_schinese" => Some(5),
+        "library_header" | "header" => Some(6),
+        s if s.starts_with("library_header") || s.starts_with("header") => Some(7),
+        _ => None,
+    }
 }
 
 pub fn read_game_cover_bytes(steam_dir: &Path, app_id: u32) -> Option<(Vec<u8>, &'static str)> {
     let cache = steam_dir.join("appcache").join("librarycache");
-    let candidates = [
-        cache.join(format!("{app_id}_library_600x900.jpg")),
-        cache.join(app_id.to_string()).join("library_600x900.jpg"),
-        cache.join(app_id.to_string()).join("library_capsule.jpg"),
-        cache.join(format!("{app_id}_header.jpg")),
-        cache.join(app_id.to_string()).join("header.jpg"),
-    ];
-    for p in candidates {
-        if p.exists() {
+
+    // 1. Check legacy flat vertical covers
+    for name in [
+        format!("{app_id}_library_600x900_schinese.jpg"),
+        format!("{app_id}_library_600x900.jpg"),
+        format!("{app_id}_library_capsule.jpg"),
+    ] {
+        let p = cache.join(name);
+        if p.is_file() {
             if let Ok(bytes) = fs::read(&p) {
-                return Some((bytes, "image/jpeg"));
+                return Some((bytes, mime_from_path(&p)));
             }
         }
     }
+
+    // 2. Scan cache/<app_id>/ and cache/<app_id>/<hash>/ subdirectories
+    let app_dir = cache.join(app_id.to_string());
+    if app_dir.is_dir() {
+        let mut best: Option<(u8, PathBuf)> = None;
+        let mut dirs_to_scan = vec![app_dir];
+        if let Ok(entries) = fs::read_dir(&dirs_to_scan[0]) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs_to_scan.push(p);
+                }
+            }
+        }
+        for dir in dirs_to_scan {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if let Some(prio) = cover_filename_priority(&fname.to_ascii_lowercase()) {
+                    if best.as_ref().map(|(bp, _)| prio < *bp).unwrap_or(true) {
+                        best = Some((prio, p));
+                        if prio == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if best.as_ref().map(|(bp, _)| *bp == 0).unwrap_or(false) {
+                break;
+            }
+        }
+        if let Some((_, p)) = best {
+            if let Ok(bytes) = fs::read(&p) {
+                return Some((bytes, mime_from_path(&p)));
+            }
+        }
+    }
+
+    // 3. Fallback to legacy flat horizontal headers
+    for name in [
+        format!("{app_id}_library_header.jpg"),
+        format!("{app_id}_header.jpg"),
+    ] {
+        let p = cache.join(name);
+        if p.is_file() {
+            if let Ok(bytes) = fs::read(&p) {
+                return Some((bytes, mime_from_path(&p)));
+            }
+        }
+    }
+
     None
 }
 
@@ -447,7 +805,9 @@ pub fn list_accounts(
                 .or_else(|| remarks.get(&account_name))
                 .cloned()
                 .unwrap_or_default();
-            let has_avatar = find_avatar_path(steam_dir, steam_id).is_some();
+            let animated_path = find_cached_animated_avatar(steam_id);
+            let avatar_is_video = animated_path.as_deref().map(is_video_path).unwrap_or(false);
+            let has_avatar = animated_path.is_some() || find_avatar_path(steam_dir, steam_id).is_some();
 
             accounts.push(SteamAccountInfo {
                 steam_id: steam_id.clone(),
@@ -458,6 +818,7 @@ pub fn list_accounts(
                 allow_auto_login,
                 timestamp,
                 has_avatar,
+                avatar_is_video,
             });
         }
     }
@@ -573,4 +934,35 @@ pub fn list_installed_games(steam_dir: &Path) -> Result<Vec<InstalledGame>, Stri
 
     games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(games)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cover_priority_and_url_parse() {
+        assert_eq!(cover_filename_priority("library_600x900_schinese.jpg"), Some(0));
+        assert_eq!(cover_filename_priority("library_600x900.jpg"), Some(2));
+        assert_eq!(cover_filename_priority("library_hero.jpg"), None);
+        assert_eq!(cover_filename_priority("logo.png"), None);
+        assert_eq!(
+            parse_http_url("https://steamcommunity.com/miniprofile/199541254/json"),
+            Some((true, "steamcommunity.com".to_string(), 443, "/miniprofile/199541254/json".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_local_cover_lookup_3575980() {
+        let Some(steam_dir) = resolve_steam_dir(None) else {
+            return;
+        };
+        if steam_dir.join("appcache").join("librarycache").join("3575980").is_dir() {
+            let cover = read_game_cover_bytes(&steam_dir, 3575980);
+            assert!(cover.is_some(), "expected cover for 3575980");
+            let (bytes, mime) = cover.unwrap();
+            println!("Cover 3575980: {} bytes ({})", bytes.len(), mime);
+            assert!(bytes.len() > 1000);
+        }
+    }
 }

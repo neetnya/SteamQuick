@@ -7,6 +7,7 @@ use std::path::Path;
 const MAGIC_V1: u32 = 0x0756_4427;
 const MAGIC_V2: u32 = 0x0756_4428;
 const MAGIC_V3: u32 = 0x0756_4429;
+const MAGIC_V4: u32 = 0x0756_442A;
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -166,7 +167,49 @@ pub fn load_binary_kv_file(path: &Path) -> Result<BkvValue, String> {
 pub struct AppInfoEntry {
     pub app_id: u32,
     pub name: String,
+    pub base_name: String,
     pub app_type: String,
+    pub cover_path: Option<String>,
+}
+
+fn pick_localized_asset(node: &BkvValue) -> Option<String> {
+    for lang in ["schinese", "sc_schinese", "tchinese", "english"] {
+        if let Some(s) = node.get_ci(lang).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(tbl) = node.as_table() {
+        for (_, v) in tbl {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_cover_path(common: &BkvValue) -> Option<String> {
+    if let Some(assets) = common.get_ci("library_assets_full") {
+        for section in ["library_capsule", "library_header"] {
+            if let Some(img) = assets.get_ci(section).and_then(|s| s.get_ci("image")) {
+                if let Some(p) = pick_localized_asset(img) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Some(header_img) = common.get_ci("header_image") {
+        if let Some(p) = pick_localized_asset(header_img) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
@@ -178,8 +221,8 @@ fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    // Only keep actual games / applications / demos / tools (skip DLC, music, videos, configs)
-    if !matches!(app_type.as_str(), "game" | "application" | "tool" | "demo") {
+    // Only keep games / applications / demos (skip DLC, music, videos, configs, and dedicated server/SDK tools)
+    if !matches!(app_type.as_str(), "game" | "application" | "demo") {
         return None;
     }
 
@@ -202,13 +245,90 @@ fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     });
-    let name = localized.unwrap_or(base_name);
+    let name = localized.unwrap_or_else(|| base_name.clone());
+    let cover_path = extract_cover_path(common);
 
     Some(AppInfoEntry {
         app_id,
         name,
+        base_name,
         app_type,
+        cover_path,
     })
+}
+
+fn read_appinfo_v4<R: Read>(
+    r: &mut R,
+    out: &mut HashMap<u32, AppInfoEntry>,
+) -> Result<(), String> {
+    let _shard_index = read_u32(r).ok_or("appinfo v4 头部损坏 (shard_index)")?;
+    let _shard_count = read_u32(r).ok_or("appinfo v4 头部损坏 (shard_count)")?;
+    let entry_count = read_u32(r).ok_or("appinfo v4 头部损坏 (entry_count)")? as usize;
+    let index_size = read_u32(r).ok_or("appinfo v4 头部损坏 (index_size)")? as usize;
+    let string_count = read_u32(r).ok_or("appinfo v4 头部损坏 (string_count)")? as usize;
+    let string_table_size = read_u32(r).ok_or("appinfo v4 头部损坏 (string_table_size)")? as usize;
+    let data_size = read_u32(r).ok_or("appinfo v4 头部损坏 (data_size)")? as usize;
+    let _checksum = read_u64(r).ok_or("appinfo v4 头部损坏 (checksum)")?;
+
+    if entry_count == 0 {
+        return Ok(());
+    }
+    const MAX_SECTION_SIZE: usize = 256 * 1024 * 1024;
+    if index_size > MAX_SECTION_SIZE
+        || string_table_size > MAX_SECTION_SIZE
+        || data_size > MAX_SECTION_SIZE
+    {
+        return Err("appinfo v4 分片大小异常".to_string());
+    }
+    let entry_stride = index_size / entry_count;
+    if entry_stride < 12 || index_size % entry_count != 0 {
+        return Err("appinfo v4 索引表步长异常".to_string());
+    }
+
+    let mut index_buf = vec![0u8; index_size];
+    r.read_exact(&mut index_buf)
+        .map_err(|e| format!("读取 appinfo v4 索引表失败: {e}"))?;
+
+    let mut string_buf = vec![0u8; string_table_size];
+    r.read_exact(&mut string_buf)
+        .map_err(|e| format!("读取 appinfo v4 字符串表失败: {e}"))?;
+
+    let mut data_buf = vec![0u8; data_size];
+    r.read_exact(&mut data_buf)
+        .map_err(|e| format!("读取 appinfo v4 数据区失败: {e}"))?;
+
+    let mut str_slice = &string_buf[..];
+    let mut pool = Vec::with_capacity(string_count);
+    for _ in 0..string_count {
+        match read_cstr(&mut str_slice) {
+            Some(s) => pool.push(s),
+            None => break,
+        }
+    }
+
+    for i in 0..entry_count {
+        let rec = &index_buf[i * entry_stride..(i + 1) * entry_stride];
+        let app_id = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+        let data_offset = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as usize;
+        let data_len = u32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
+        if app_id == 0 || data_len <= 20 {
+            continue;
+        }
+        let Some(end) = data_offset.checked_add(data_len) else {
+            continue;
+        };
+        if end > data_buf.len() {
+            continue;
+        }
+        let mut slice = &data_buf[data_offset + 20..end];
+        if let Some(table) = read_bkv_table(&mut slice, Some(&pool), 0) {
+            if let Some(entry) = extract_app_entry(app_id, &table) {
+                out.insert(app_id, entry);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn read_appinfo_file(path: &Path, out: &mut HashMap<u32, AppInfoEntry>) -> Result<(), String> {
@@ -218,10 +338,14 @@ fn read_appinfo_file(path: &Path, out: &mut HashMap<u32, AppInfoEntry>) -> Resul
     let Some(magic) = read_u32(&mut r) else {
         return Ok(());
     };
-    if magic != MAGIC_V1 && magic != MAGIC_V2 && magic != MAGIC_V3 {
+    if magic != MAGIC_V1 && magic != MAGIC_V2 && magic != MAGIC_V3 && magic != MAGIC_V4 {
         return Err(format!("不支持的 appinfo.vdf 格式: 0x{magic:08X}"));
     }
     let _universe = read_u32(&mut r).ok_or("appinfo.vdf 头部损坏")?;
+
+    if magic == MAGIC_V4 {
+        return read_appinfo_v4(&mut r, out);
+    }
 
     let mut string_pool: Option<Vec<String>> = None;
     if magic == MAGIC_V3 {
@@ -310,4 +434,22 @@ pub fn read_all_appinfo(steam_dir: &Path) -> Result<HashMap<u32, AppInfoEntry>, 
     }
 
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_local_appinfo_if_present() {
+        let Some(steam_dir) = crate::steam::resolve_steam_dir(None) else {
+            return;
+        };
+        let map = read_all_appinfo(&steam_dir).expect("read_all_appinfo failed");
+        println!("Loaded {} appinfo entries", map.len());
+        assert!(!map.is_empty(), "expected non-empty appinfo entries");
+        if let Some(e) = map.get(&3575980) {
+            println!("App 3575980: {:?}", e);
+        }
+    }
 }

@@ -64,9 +64,11 @@ struct StatusPayload {
 struct LibraryGameItem {
     app_id: u32,
     name: String,
+    english_name: Option<String>,
     installed: bool,
     install_path: Option<String>,
     app_type: String,
+    cover_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -426,6 +428,11 @@ async fn create_account_shortcut(
 }
 
 #[tauri::command]
+async fn sync_animated_avatars(steam_ids: Vec<String>) -> Result<Vec<String>, String> {
+    run_blocking(move || Ok(steam::sync_animated_avatars(&steam_ids))).await
+}
+
+#[tauri::command]
 async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload, String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
     run_blocking(move || {
@@ -470,12 +477,19 @@ async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload,
                     let inst = installed_map.get(&id);
                     let install_path = inst.and_then(|i| i.install_path.clone());
                     seen.insert(id);
+                    let english_name = if entry.base_name != entry.name {
+                        Some(entry.base_name.clone())
+                    } else {
+                        None
+                    };
                     games.push(LibraryGameItem {
                         app_id: id,
                         name: entry.name.clone(),
+                        english_name,
                         installed: inst.is_some(),
                         install_path,
                         app_type: entry.app_type.clone(),
+                        cover_path: entry.cover_path.clone(),
                     });
                 }
             }
@@ -485,14 +499,20 @@ async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload,
         for g in installed {
             if seen.insert(g.app_id) {
                 let info = appinfo.get(&g.app_id);
+                let name = info.map(|i| i.name.clone()).unwrap_or(g.name);
+                let english_name = info
+                    .map(|i| i.base_name.clone())
+                    .filter(|bn| bn != &name);
                 games.push(LibraryGameItem {
                     app_id: g.app_id,
-                    name: info.map(|i| i.name.clone()).unwrap_or(g.name),
+                    name,
+                    english_name,
                     installed: true,
                     install_path: g.install_path,
                     app_type: info
                         .map(|i| i.app_type.clone())
                         .unwrap_or_else(|| "game".to_string()),
+                    cover_path: info.and_then(|i| i.cover_path.clone()),
                 });
             }
         }
@@ -763,11 +783,18 @@ fn main() {
                     }
                 });
 
+                let is_avatar = path.starts_with("/avatar/");
+                let cache_control = if is_avatar {
+                    "no-cache"
+                } else {
+                    "public, max-age=3600"
+                };
+
                 let resp = match media {
                     Some((bytes, mime)) => tauri::http::Response::builder()
                         .status(200)
                         .header("Content-Type", mime)
-                        .header("Cache-Control", "public, max-age=3600")
+                        .header("Cache-Control", cache_control)
                         .body(bytes)
                         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
                     None => tauri::http::Response::builder()
@@ -861,6 +888,7 @@ fn main() {
             delete_steam_account,
             set_account_remark,
             create_account_shortcut,
+            sync_animated_avatars,
             get_library_games,
             get_achievements,
             apply_achievements,

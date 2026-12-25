@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://steammedia.localhost https://steammedia.localhost https://shared.fastly.steamstatic.com"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://steammedia.localhost https://steammedia.localhost https://shared.fastly.steamstatic.com; media-src 'self' http://steammedia.localhost https://steammedia.localhost"
     }
   },
   "bundle": {

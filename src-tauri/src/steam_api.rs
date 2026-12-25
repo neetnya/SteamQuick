@@ -92,6 +92,9 @@ struct ISteamUserStats011VTable {
     _get_achievement_icon: *const c_void,
     get_achievement_display_attribute:
         unsafe extern "C" fn(this: *mut c_void, name: *const c_char, key: *const c_char) -> *const c_char,
+    _indicate_achievement_progress: *const c_void,
+    get_num_achievements: unsafe extern "C" fn(this: *mut c_void) -> u32,
+    get_achievement_name: unsafe extern "C" fn(this: *mut c_void, index: u32) -> *const c_char,
 }
 
 type CreateInterfaceFn =
@@ -285,13 +288,19 @@ fn read_schema_achievements(steam_dir: &Path, app_id: u32) -> Vec<(String, Strin
 
     let mut out = Vec::new();
     for (_, stat_val) in stats {
-        let typ = stat_val
+        let typ_int = stat_val
             .get_ci("type_int")
             .and_then(|v| v.as_i32())
-            .or_else(|| stat_val.get_ci("type").and_then(|v| v.as_i32()))
-            .unwrap_or(0);
-        // 4 = Achievements, 5 = GroupAchievements
-        if typ != 4 && typ != 5 {
+            .or_else(|| stat_val.get_ci("type").and_then(|v| v.as_i32()));
+        let typ_str = stat_val
+            .get_ci("type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_ascii_lowercase());
+        // 4 = Achievements, 5 = GroupAchievements; newer/older schemas may also store string "ACHIEVEMENTS"
+        let is_ach = matches!(typ_int, Some(4 | 5))
+            || matches!(typ_str.as_deref(), Some("achievements" | "groupachievements"))
+            || (typ_int.is_none() && typ_str.is_none() && stat_val.get_ci("bits").is_some());
+        if !is_ach {
             continue;
         }
         let Some(bits) = stat_val.get_ci("bits").and_then(|b| b.as_table()) else {
@@ -392,7 +401,21 @@ fn execute_op(req: SteamOpRequest, custom_steam_dir: Option<&str>) -> Result<ser
                     return Err(format!("Steam 返回成就数据错误 (EResult={eresult})"));
                 }
 
-                let defs = read_schema_achievements(&sess.steam_dir, app_id);
+                let mut defs = read_schema_achievements(&sess.steam_dir, app_id);
+                if defs.is_empty() {
+                    // Fallback: enumerate directly from ISteamUserStats when local schema file is absent
+                    let count = (vt.get_num_achievements)(stats_ptr);
+                    for i in 0..count {
+                        let name_ptr = (vt.get_achievement_name)(stats_ptr, i);
+                        if name_ptr.is_null() {
+                            continue;
+                        }
+                        let id = CStr::from_ptr(name_ptr).to_string_lossy().trim().to_string();
+                        if !id.is_empty() {
+                            defs.push((id.clone(), id, String::new(), false));
+                        }
+                    }
+                }
                 if defs.is_empty() {
                     return Ok(serde_json::to_value(Vec::<AchievementItem>::new()).unwrap());
                 }
@@ -618,4 +641,37 @@ pub fn invoke_steam_op<T: for<'de> Deserialize<'de>>(
         return Err(resp.error.unwrap_or_else(|| "Steam 操作失败".to_string()));
     }
     serde_json::from_value(resp.data).map_err(|e| format!("解析返回数据失败: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_local_achievements_if_present() {
+        let Some(steam_dir) = resolve_steam_dir(None) else {
+            return;
+        };
+        if steam_dir
+            .join("appcache")
+            .join("stats")
+            .join("UserGameStatsSchema_1366540.bin")
+            .is_file()
+        {
+            let schema = read_schema_achievements(&steam_dir, 1366540);
+            println!("App 1366540 schema achievements: {}", schema.len());
+            assert!(!schema.is_empty(), "expected achievements in 1366540 schema");
+            if crate::steam::is_steam_running() {
+                let res = execute_op(SteamOpRequest::ListAchievements { app_id: 1366540 }, None);
+                match res {
+                    Ok(v) => {
+                        let count = v.as_array().map(|a| a.len()).unwrap_or(0);
+                        println!("App 1366540 live Steam achievements: {count}");
+                        assert!(count > 0, "expected live achievements for 1366540");
+                    }
+                    Err(e) => panic!("ListAchievements failed: {e}"),
+                }
+            }
+        }
+    }
 }

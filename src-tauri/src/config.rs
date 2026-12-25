@@ -63,6 +63,12 @@ pub fn icons_dir() -> PathBuf {
     dir
 }
 
+pub fn avatars_dir() -> PathBuf {
+    let dir = app_data_dir().join("avatars");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;

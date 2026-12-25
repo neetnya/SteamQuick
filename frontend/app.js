@@ -8,10 +8,14 @@ const state = {
   savedIdleGames: [],
   runningIdle: [],
   libraryGames: [],
+  libraryFiltered: [],
+  libraryRenderedCount: 0,
   libraryLoaded: false,
   libraryNote: null,
-  libraryFilter: "all",
-  libraryVisibleLimit: 200,
+  libraryFilter: "installed",
+  avatarVersion: 1,
+  avatarSyncInFlight: false,
+  lastAvatarSyncAt: 0,
   editingRemarkSteamId: null,
   achAppId: null,
   achAppName: "",
@@ -38,10 +42,10 @@ function coverUrl(appId) {
 }
 
 function avatarUrl(steamId) {
-  return `${MEDIA_ORIGIN}/avatar/${encodeURIComponent(steamId)}`;
+  return `${MEDIA_ORIGIN}/avatar/${encodeURIComponent(steamId)}?v=${state.avatarVersion}`;
 }
 
-// Capture image load errors globally: swap to CDN fallback once, then hide
+// Capture image load errors globally: step through CDN fallbacks, then hide
 document.addEventListener(
   "error",
   (e) => {
@@ -50,6 +54,14 @@ document.addEventListener(
     if (img.dataset.fallback) {
       const next = img.dataset.fallback;
       delete img.dataset.fallback;
+      img.src = next;
+    } else if (img.dataset.fallback2) {
+      const next = img.dataset.fallback2;
+      delete img.dataset.fallback2;
+      img.src = next;
+    } else if (img.dataset.fallback3) {
+      const next = img.dataset.fallback3;
+      delete img.dataset.fallback3;
       img.src = next;
     } else if (img.classList.contains("poster-img") || img.classList.contains("account-avatar-img")) {
       img.style.display = "none";
@@ -185,6 +197,26 @@ window.addEventListener("resize", hideContextMenu);
 document.querySelector(".content").addEventListener("scroll", hideContextMenu);
 
 // --- Data loading ---
+async function syncAnimatedAvatars() {
+  if (state.avatarSyncInFlight || state.accounts.length === 0) return;
+  const now = Date.now();
+  if (now - state.lastAvatarSyncAt < 5 * 60 * 1000) return;
+  state.avatarSyncInFlight = true;
+  state.lastAvatarSyncAt = now;
+  try {
+    const steamIds = state.accounts.map((a) => a.steam_id);
+    const updated = await invoke("sync_animated_avatars", { steamIds });
+    if (Array.isArray(updated) && updated.length > 0) {
+      state.avatarVersion++;
+      await refreshStatus();
+    }
+  } catch {
+    // Silent fallback to local static avatars when offline or blocked
+  } finally {
+    state.avatarSyncInFlight = false;
+  }
+}
+
 async function refreshStatus() {
   try {
     const data = await invoke("get_status");
@@ -195,6 +227,7 @@ async function refreshStatus() {
     state.savedIdleGames = data.saved_idle_games || [];
     state.runningIdle = data.running_idle || [];
     renderAll();
+    syncAnimatedAvatars();
   } catch (err) {
     showToast(`刷新失败: ${err}`, "error");
   }
@@ -208,7 +241,6 @@ async function loadLibrary() {
     state.libraryGames = res.games || [];
     state.libraryNote = res.note;
     state.libraryLoaded = true;
-    state.libraryVisibleLimit = 200;
     renderTopbar();
     renderLibrary();
   } catch (err) {
@@ -255,8 +287,11 @@ function renderAccounts() {
       const display = acc.remark || acc.persona_name || acc.account_name;
       const initial = [...display][0]?.toUpperCase() || "?";
       const mediaHtml = acc.has_avatar
-        ? `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>
-           <img class="account-avatar-img" src="${avatarUrl(acc.steam_id)}" alt="" loading="lazy" />`
+        ? acc.avatar_is_video
+          ? `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>
+             <video class="account-avatar-img" src="${avatarUrl(acc.steam_id)}" autoplay loop muted playsinline></video>`
+          : `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>
+             <img class="account-avatar-img" src="${avatarUrl(acc.steam_id)}" alt="" loading="lazy" />`
         : `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>`;
       const recentHtml = acc.most_recent ? `<span class="pill-recent">最近登录</span>` : "";
       const subLogin =
@@ -340,19 +375,94 @@ function openAccountMenu(acc, x, y) {
   ]);
 }
 
-function buildPosterHtml(appId, name) {
+function buildPosterHtml(appId, name, coverPath) {
   const [c1, c2] = POSTER_GRADIENTS[appId % POSTER_GRADIENTS.length];
-  const cdnUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`;
+  const baseCdn = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}`;
+  const legacyVertical = `${baseCdn}/library_600x900.jpg`;
+  const legacyHeader = `${baseCdn}/header.jpg`;
+  let fbAttrs = "";
+  if (coverPath) {
+    const cleanPath = String(coverPath).replace(/^\/+/, "");
+    const hashedUrl = `${baseCdn}/${cleanPath}`;
+    fbAttrs = `data-fallback="${escapeHtml(hashedUrl)}" data-fallback2="${escapeHtml(legacyVertical)}" data-fallback3="${escapeHtml(legacyHeader)}"`;
+  } else {
+    fbAttrs = `data-fallback="${escapeHtml(legacyVertical)}" data-fallback2="${escapeHtml(legacyHeader)}"`;
+  }
   return `
     <div class="game-poster-fallback" style="background:linear-gradient(155deg,${c1},${c2})">${escapeHtml(name)}</div>
-    <img class="poster-img" src="${coverUrl(appId)}" data-fallback="${escapeHtml(cdnUrl)}" alt="" loading="lazy" />
+    <img class="poster-img" src="${coverUrl(appId)}" ${fbAttrs} alt="" loading="lazy" />
   `;
+}
+
+const LIBRARY_BATCH_SIZE = 120;
+let libraryObserver = null;
+
+function renderGameCardHtml(g) {
+  const posterHtml = buildPosterHtml(g.app_id, g.name, g.cover_path);
+  const typeLabel = g.app_type === "application" ? "软件" : g.app_type === "demo" ? "试玩" : "游戏";
+  return `
+    <div class="game-card" data-appid="${g.app_id}">
+      <div class="game-poster">
+        ${posterHtml}
+        <div class="card-status-tl">
+          <span class="pill-appid">${g.app_id}</span>
+        </div>
+      </div>
+      <div class="game-body">
+        <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
+        <div class="game-sub-row">
+          <span class="game-sub-status ${g.installed ? "ready" : ""}">${g.installed ? "本地就绪" : "未安装"}</span>
+          <span class="game-sub-right">
+            <span>${typeLabel}</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function appendLibraryBatch() {
+  const grid = $("libraryGrid");
+  const sentinel = grid.querySelector(".library-sentinel");
+  if (!sentinel) return;
+  const start = state.libraryRenderedCount;
+  const end = Math.min(start + LIBRARY_BATCH_SIZE, state.libraryFiltered.length);
+  if (start >= end) {
+    sentinel.remove();
+    return;
+  }
+  const chunkHtml = state.libraryFiltered.slice(start, end).map(renderGameCardHtml).join("");
+  sentinel.insertAdjacentHTML("beforebegin", chunkHtml);
+  state.libraryRenderedCount = end;
+  if (end >= state.libraryFiltered.length) {
+    sentinel.remove();
+    if (libraryObserver) {
+      libraryObserver.disconnect();
+      libraryObserver = null;
+    }
+  }
+}
+
+function updateLibraryFilterCounts() {
+  const total = state.libraryGames.length;
+  const installed = state.libraryGames.filter((g) => g.installed).length;
+  const btnInst = $("libraryFilter").querySelector('button[data-filter="installed"]');
+  const btnAll = $("libraryFilter").querySelector('button[data-filter="all"]');
+  if (btnInst) btnInst.textContent = state.libraryLoaded ? `已安装 (${installed})` : "已安装";
+  if (btnAll) btnAll.textContent = state.libraryLoaded ? `全部 (${total})` : "全部";
 }
 
 // --- C# Vertical Poster Game Cards ---
 function renderLibrary() {
   const noteEl = $("libraryNote");
   const grid = $("libraryGrid");
+
+  if (libraryObserver) {
+    libraryObserver.disconnect();
+    libraryObserver = null;
+  }
+
+  updateLibraryFilterCounts();
 
   if (state.libraryNote) {
     noteEl.textContent = state.libraryNote;
@@ -362,6 +472,8 @@ function renderLibrary() {
   }
 
   if (!state.libraryLoaded) {
+    state.libraryFiltered = [];
+    state.libraryRenderedCount = 0;
     grid.innerHTML = `<div class="empty-state">暂无游戏数据</div>`;
     return;
   }
@@ -371,46 +483,46 @@ function renderLibrary() {
 
   const filtered = state.libraryGames.filter((g) => {
     if (onlyInstalled && !g.installed) return false;
-    if (kw && !g.name.toLowerCase().includes(kw) && !String(g.app_id).includes(kw)) return false;
+    if (kw) {
+      const matchName = g.name.toLowerCase().includes(kw);
+      const matchEn = g.english_name ? g.english_name.toLowerCase().includes(kw) : false;
+      const matchId = String(g.app_id).includes(kw);
+      if (!matchName && !matchEn && !matchId) return false;
+    }
     return true;
   });
 
+  state.libraryFiltered = filtered;
+
   if (filtered.length === 0) {
+    state.libraryRenderedCount = 0;
     grid.innerHTML = `<div class="empty-state">无匹配结果</div>`;
     return;
   }
 
-  const visible = filtered.slice(0, state.libraryVisibleLimit);
-  const extraHint =
-    filtered.length > visible.length
-      ? `<div class="load-more-row"><button type="button" class="btn btn-secondary btn-sm" data-action="load-more-library">显示更多（已显示 ${visible.length} / ${filtered.length}）</button></div>`
-      : "";
+  const initialCount = Math.min(LIBRARY_BATCH_SIZE, filtered.length);
+  state.libraryRenderedCount = initialCount;
+  const hasMore = initialCount < filtered.length;
 
   grid.innerHTML =
-    visible
-      .map((g) => {
-        const posterHtml = buildPosterHtml(g.app_id, g.name);
-        return `
-          <div class="game-card" data-appid="${g.app_id}">
-            <div class="game-poster">
-              ${posterHtml}
-              <div class="card-status-tl">
-                <span class="pill-appid">${g.app_id}</span>
-              </div>
-            </div>
-            <div class="game-body">
-              <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
-              <div class="game-sub-row">
-                <span class="game-sub-status ${g.installed ? "ready" : ""}">${g.installed ? "本地就绪" : "未安装"}</span>
-                <span class="game-sub-right">
-                  <span>${g.app_type === "application" ? "软件" : "游戏"}</span>
-                </span>
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join("") + extraHint;
+    filtered.slice(0, initialCount).map(renderGameCardHtml).join("") +
+    (hasMore ? `<div class="library-sentinel" style="grid-column:1/-1;height:1px;"></div>` : "");
+
+  if (hasMore) {
+    const sentinel = grid.querySelector(".library-sentinel");
+    const scroller = document.querySelector(".content");
+    if (sentinel) {
+      libraryObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            appendLibraryBatch();
+          }
+        },
+        { root: scroller, rootMargin: "500px 0px" }
+      );
+      libraryObserver.observe(sentinel);
+    }
+  }
 }
 
 function openGameMenu(game, x, y) {
@@ -511,10 +623,11 @@ function renderIdleList() {
     return;
   }
 
+  const coverMap = new Map(state.libraryGames.map((g) => [g.app_id, g.cover_path]));
   list.innerHTML = state.savedIdleGames
     .map((g) => {
       const running = runningMap.get(g.app_id);
-      const posterHtml = buildPosterHtml(g.app_id, g.name);
+      const posterHtml = buildPosterHtml(g.app_id, g.name, coverMap.get(g.app_id));
       return `
         <div class="idle-card ${running ? "running" : ""}" data-appid="${g.app_id}">
           <div class="game-poster">
@@ -547,7 +660,9 @@ function renderIdleList() {
 function renderAll() {
   renderTopbar();
   renderAccounts();
-  renderLibrary();
+  if (!state.libraryLoaded) {
+    renderLibrary();
+  }
   renderIdleList();
 }
 
@@ -760,7 +875,7 @@ let librarySearchTimer = null;
 $("inputSearchLibrary").addEventListener("input", () => {
   clearTimeout(librarySearchTimer);
   librarySearchTimer = setTimeout(() => {
-    state.libraryVisibleLimit = 200;
+    document.querySelector(".content").scrollTop = 0;
     renderLibrary();
   }, 150);
 });
@@ -768,16 +883,10 @@ $("libraryFilter").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-filter]");
   if (!btn) return;
   state.libraryFilter = btn.dataset.filter;
-  state.libraryVisibleLimit = 200;
   $("libraryFilter").querySelectorAll(".seg-btn").forEach((b) => {
     b.classList.toggle("active", b === btn);
   });
-  renderLibrary();
-});
-$("libraryGrid").addEventListener("click", (e) => {
-  const btn = e.target.closest('button[data-action="load-more-library"]');
-  if (!btn) return;
-  state.libraryVisibleLimit += 200;
+  document.querySelector(".content").scrollTop = 0;
   renderLibrary();
 });
 
