@@ -11,11 +11,13 @@ const state = {
   libraryLoaded: false,
   libraryNote: null,
   libraryFilter: "all",
+  libraryVisibleLimit: 200,
   editingRemarkSteamId: null,
   achAppId: null,
   achAppName: "",
   achItems: [],
   achCheckedMap: new Map(),
+  achRequestSeq: 0,
 };
 
 const POSTER_GRADIENTS = [
@@ -105,6 +107,9 @@ function openModal(id) {
 
 function closeModal(id) {
   $(id).classList.add("hidden");
+  if (id === "modalAchievements") {
+    state.achRequestSeq++;
+  }
   syncModalScrollLock();
 }
 
@@ -203,6 +208,7 @@ async function loadLibrary() {
     state.libraryGames = res.games || [];
     state.libraryNote = res.note;
     state.libraryLoaded = true;
+    state.libraryVisibleLimit = 200;
     renderTopbar();
     renderLibrary();
   } catch (err) {
@@ -374,10 +380,10 @@ function renderLibrary() {
     return;
   }
 
-  const visible = filtered.slice(0, 200);
+  const visible = filtered.slice(0, state.libraryVisibleLimit);
   const extraHint =
-    filtered.length > 200
-      ? `<div class="empty-state">已显示前 200 / ${filtered.length} 项</div>`
+    filtered.length > visible.length
+      ? `<div class="load-more-row"><button type="button" class="btn btn-secondary btn-sm" data-action="load-more-library">显示更多（已显示 ${visible.length} / ${filtered.length}）</button></div>`
       : "";
 
   grid.innerHTML =
@@ -453,9 +459,13 @@ function openIdleMenu(game, running, x, y) {
       ? {
           label: "停止挂机",
           onClick: async () => {
-            state.runningIdle = await invoke("stop_idle_game", { appId: game.app_id });
-            renderTopbar();
-            renderIdleList();
+            try {
+              state.runningIdle = await invoke("stop_idle_game", { appId: game.app_id });
+              renderTopbar();
+              renderIdleList();
+            } catch (err) {
+              showToast(String(err), "error");
+            }
           },
         }
       : {
@@ -542,7 +552,20 @@ function renderAll() {
 }
 
 // --- Achievements Modal ---
+function formatAchMeta(a, checked) {
+  if (a.unlocked && !checked) return "待反解锁";
+  if (!a.unlocked && checked) return "待解锁";
+  if (a.unlocked) return a.unlock_time ? formatTimestamp(a.unlock_time) : "已解锁";
+  return "未解锁";
+}
+
+function updateAchSummary() {
+  const unlockedCount = state.achItems.filter((a) => state.achCheckedMap.get(a.id)).length;
+  $("achModalSub").textContent = `AppID: ${state.achAppId} · 已勾选 ${unlockedCount} / ${state.achItems.length}`;
+}
+
 async function openAchievementsModal(appId, appName) {
+  const reqSeq = ++state.achRequestSeq;
   state.achAppId = appId;
   state.achAppName = appName || `App ${appId}`;
   state.achItems = [];
@@ -555,10 +578,12 @@ async function openAchievementsModal(appId, appName) {
 
   try {
     const items = await invoke("get_achievements", { appId });
+    if (reqSeq !== state.achRequestSeq || state.achAppId !== appId) return;
     state.achItems = items || [];
     state.achItems.forEach((a) => state.achCheckedMap.set(a.id, a.unlocked));
     renderAchievementsList();
   } catch (err) {
+    if (reqSeq !== state.achRequestSeq || state.achAppId !== appId) return;
     $("achModalSub").textContent = `加载失败`;
     $("achList").innerHTML = `<div class="alert">${escapeHtml(String(err))}</div>`;
   }
@@ -566,8 +591,7 @@ async function openAchievementsModal(appId, appName) {
 
 function renderAchievementsList() {
   const kw = ($("inputSearchAch").value || "").trim().toLowerCase();
-  const unlockedCount = state.achItems.filter((a) => state.achCheckedMap.get(a.id)).length;
-  $("achModalSub").textContent = `AppID: ${state.achAppId} · 已勾选 ${unlockedCount} / ${state.achItems.length}`;
+  updateAchSummary();
 
   const filtered = state.achItems.filter(
     (a) =>
@@ -597,7 +621,7 @@ function renderAchievementsList() {
               <div class="ach-desc">${escapeHtml(a.description || a.id)}</div>
             </div>
           </div>
-          <div class="ach-meta">${a.unlocked && a.unlock_time ? formatTimestamp(a.unlock_time) : checked ? "待解锁" : "未解锁"}</div>
+          <div class="ach-meta">${formatAchMeta(a, checked)}</div>
         </label>
       `;
     })
@@ -732,14 +756,28 @@ $("btnSaveRemark").addEventListener("click", async () => {
 
 // Library events (right-click on cards handled globally)
 $("btnLoadLibrary").addEventListener("click", loadLibrary);
-$("inputSearchLibrary").addEventListener("input", renderLibrary);
+let librarySearchTimer = null;
+$("inputSearchLibrary").addEventListener("input", () => {
+  clearTimeout(librarySearchTimer);
+  librarySearchTimer = setTimeout(() => {
+    state.libraryVisibleLimit = 200;
+    renderLibrary();
+  }, 150);
+});
 $("libraryFilter").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-filter]");
   if (!btn) return;
   state.libraryFilter = btn.dataset.filter;
+  state.libraryVisibleLimit = 200;
   $("libraryFilter").querySelectorAll(".seg-btn").forEach((b) => {
     b.classList.toggle("active", b === btn);
   });
+  renderLibrary();
+});
+$("libraryGrid").addEventListener("click", (e) => {
+  const btn = e.target.closest('button[data-action="load-more-library"]');
+  if (!btn) return;
+  state.libraryVisibleLimit += 200;
   renderLibrary();
 });
 
@@ -749,8 +787,18 @@ $("inputSearchAch").addEventListener("input", renderAchievementsList);
 $("achList").addEventListener("change", (e) => {
   const cb = e.target.closest("input[data-ach-id]");
   if (!cb) return;
-  state.achCheckedMap.set(cb.dataset.achId, cb.checked);
-  renderAchievementsList();
+  const achId = cb.dataset.achId;
+  state.achCheckedMap.set(achId, cb.checked);
+  const row = cb.closest(".ach-row");
+  if (row) {
+    row.classList.toggle("unlocked", cb.checked);
+    const meta = row.querySelector(".ach-meta");
+    const item = state.achItems.find((a) => a.id === achId);
+    if (meta && item) {
+      meta.textContent = formatAchMeta(item, cb.checked);
+    }
+  }
+  updateAchSummary();
 });
 $("btnAchSelectAll").addEventListener("click", () => {
   state.achItems.forEach((a) => {
@@ -807,42 +855,75 @@ $("idleList").addEventListener("click", async (e) => {
       btn.disabled = false;
     }
   } else if (action === "stop") {
-    state.runningIdle = await invoke("stop_idle_game", { appId });
-    renderTopbar();
-    renderIdleList();
+    btn.disabled = true;
+    try {
+      state.runningIdle = await invoke("stop_idle_game", { appId });
+      renderTopbar();
+      renderIdleList();
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+    }
   } else if (action === "remove") {
+    btn.disabled = true;
     try {
       state.savedIdleGames = await invoke("remove_idle_game", { appId });
       await refreshStatus();
     } catch (err) {
       showToast(String(err), "error");
+      btn.disabled = false;
     }
   }
 });
 
 $("btnStartAll").addEventListener("click", async () => {
+  const btn = $("btnStartAll");
+  btn.disabled = true;
   const runningIds = new Set(state.runningIdle.map((r) => r.app_id));
   let started = 0;
-  for (const g of state.savedIdleGames) {
-    if (runningIds.has(g.app_id)) continue;
-    try {
-      state.runningIdle = await invoke("start_idle_game", { appId: g.app_id, name: g.name });
-      started++;
-    } catch (err) {
-      showToast(`AppID ${g.app_id} 启动失败: ${err}`, "error");
-      break;
+  let failed = 0;
+  let lastErr = "";
+  try {
+    for (const g of state.savedIdleGames) {
+      if (runningIds.has(g.app_id)) continue;
+      try {
+        state.runningIdle = await invoke("start_idle_game", { appId: g.app_id, name: g.name });
+        started++;
+      } catch (err) {
+        failed++;
+        lastErr = String(err);
+        if (lastErr.includes("Steam 未运行") || lastErr.includes("上限")) {
+          break;
+        }
+      }
     }
+    renderTopbar();
+    renderIdleList();
+    if (started > 0 && failed === 0) {
+      showToast(`已启动 ${started} 个挂机游戏`, "success");
+    } else if (started > 0 && failed > 0) {
+      showToast(`已启动 ${started} 个，失败 ${failed} 个（${lastErr}）`, "info");
+    } else if (failed > 0) {
+      showToast(`启动失败: ${lastErr}`, "error");
+    }
+  } finally {
+    btn.disabled = false;
   }
-  renderTopbar();
-  renderIdleList();
-  if (started > 0) showToast(`已启动 ${started} 个挂机游戏`, "success");
 });
 
 $("btnStopAll").addEventListener("click", async () => {
-  state.runningIdle = await invoke("stop_all_idle_games");
-  renderTopbar();
-  renderIdleList();
-  showToast("已停止全部挂机进程", "success");
+  const btn = $("btnStopAll");
+  btn.disabled = true;
+  try {
+    state.runningIdle = await invoke("stop_all_idle_games");
+    renderTopbar();
+    renderIdleList();
+    showToast("已停止全部挂机进程", "success");
+  } catch (err) {
+    showToast(String(err), "error");
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // Initial load

@@ -626,9 +626,15 @@ body.modal-open .content {
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 5px;
-  background: rgba(15, 23, 42, 0.68);
+  background: rgba(15, 23, 42, 0.78);
   color: #ffffff;
-  backdrop-filter: blur(6px);
+}
+
+.load-more-row {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
 }
 
 .game-poster-bottom {
