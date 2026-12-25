@@ -1,4 +1,5 @@
 /src-tauri/target
+/.preview
 *.pdb
 .DS_Store
 Thumbs.db

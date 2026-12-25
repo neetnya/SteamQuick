@@ -39,12 +39,19 @@ struct AppState {
 }
 
 #[derive(Serialize)]
+struct SavedIdleGamePayload {
+    app_id: u32,
+    name: String,
+    cover_data_url: Option<String>,
+}
+
+#[derive(Serialize)]
 struct StatusPayload {
     steam_dir: Option<String>,
     steam_running: bool,
     accounts: Vec<SteamAccountInfo>,
     accounts_error: Option<String>,
-    saved_idle_games: Vec<SavedIdleGame>,
+    saved_idle_games: Vec<SavedIdleGamePayload>,
     running_idle: Vec<RunningIdleInfo>,
 }
 
@@ -56,6 +63,7 @@ struct LibraryGameItem {
     install_path: Option<String>,
     has_cloud: bool,
     app_type: String,
+    cover_data_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -161,13 +169,24 @@ fn get_status(state: State<AppState>) -> StatusPayload {
     };
 
     let running_idle = state.idle.lock().unwrap().list_running();
+    let saved_idle_games: Vec<SavedIdleGamePayload> = cfg
+        .idle_games
+        .into_iter()
+        .map(|g| SavedIdleGamePayload {
+            cover_data_url: steam_dir
+                .as_deref()
+                .and_then(|d| steam::load_game_cover_data_url(d, g.app_id)),
+            app_id: g.app_id,
+            name: g.name,
+        })
+        .collect();
 
     StatusPayload {
         steam_dir: steam_dir.map(|p| p.to_string_lossy().to_string()),
         steam_running,
         accounts,
         accounts_error,
-        saved_idle_games: cfg.idle_games,
+        saved_idle_games,
         running_idle,
     }
 }
@@ -325,6 +344,7 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                     install_path,
                     has_cloud: entry.has_cloud,
                     app_type: entry.app_type.clone(),
+                    cover_data_url: steam::load_game_cover_data_url(&steam_dir, id),
                 });
             }
         }
@@ -354,6 +374,7 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                 app_type: info
                     .map(|i| i.app_type.clone())
                     .unwrap_or_else(|| "game".to_string()),
+                cover_data_url: steam::load_game_cover_data_url(&steam_dir, g.app_id),
             });
         }
     }
@@ -663,6 +684,9 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(app_state)
         .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.center();
+            }
             let menu = build_tray_menu(app.handle())?;
             let mut builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)

@@ -367,6 +367,26 @@ fn load_avatar_data_url(steam_dir: &Path, steam_id: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{b64}"))
 }
 
+pub fn load_game_cover_data_url(steam_dir: &Path, app_id: u32) -> Option<String> {
+    let cache = steam_dir.join("appcache").join("librarycache");
+    let candidates = [
+        cache.join(format!("{app_id}_library_600x900.jpg")),
+        cache.join(app_id.to_string()).join("library_600x900.jpg"),
+        cache.join(app_id.to_string()).join("library_capsule.jpg"),
+        cache.join(format!("{app_id}_header.jpg")),
+        cache.join(app_id.to_string()).join("header.jpg"),
+    ];
+    for p in candidates {
+        if p.exists() {
+            if let Ok(bytes) = fs::read(&p) {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                return Some(format!("data:image/jpeg;base64,{b64}"));
+            }
+        }
+    }
+    None
+}
+
 pub fn list_accounts(
     steam_dir: &Path,
     remarks: &HashMap<String, String>,

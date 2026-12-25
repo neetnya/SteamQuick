@@ -11,16 +11,25 @@ const state = {
   libraryLoaded: false,
   libraryNote: null,
   editingRemarkSteamId: null,
-  // Achievements modal state
   achAppId: null,
   achAppName: "",
   achItems: [],
   achCheckedMap: new Map(),
-  // Cloud modal state
   cloudAppId: null,
   cloudAppName: "",
   cloudSnapshot: null,
 };
+
+const POSTER_GRADIENTS = [
+  ["#2563eb", "#1e3a8a"],
+  ["#0891b2", "#164e63"],
+  ["#4f46e5", "#312e81"],
+  ["#0d9488", "#134e4a"],
+  ["#ea580c", "#7c2d12"],
+  ["#7c3aed", "#4c1d95"],
+  ["#db2777", "#831843"],
+  ["#475569", "#1e293b"],
+];
 
 function $(id) {
   return document.getElementById(id);
@@ -69,6 +78,95 @@ function formatBytes(bytes) {
   return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+// --- Modal helpers with strict scroll isolation ---
+function syncModalScrollLock() {
+  const anyOpen = document.querySelector(".modal-backdrop:not(.hidden)") !== null;
+  document.body.classList.toggle("modal-open", anyOpen);
+}
+
+function openModal(id) {
+  hideContextMenu();
+  $(id).classList.remove("hidden");
+  syncModalScrollLock();
+}
+
+function closeModal(id) {
+  $(id).classList.add("hidden");
+  syncModalScrollLock();
+}
+
+// Block wheel scroll chaining on all modal backdrops
+document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+  backdrop.addEventListener(
+    "wheel",
+    (e) => {
+      const scroller = e.target.closest(".modal-scroll-list");
+      if (!scroller) {
+        e.preventDefault();
+        return;
+      }
+      const atTop = scroller.scrollTop <= 0 && e.deltaY < 0;
+      const atBottom =
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1 && e.deltaY > 0;
+      if (atTop || atBottom || scroller.scrollHeight <= scroller.clientHeight) {
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  backdrop.addEventListener("mousedown", (e) => {
+    if (e.target === backdrop) {
+      closeModal(backdrop.id);
+    }
+  });
+});
+
+// --- Floating Context Menu ---
+const ctxMenu = $("contextMenu");
+
+function hideContextMenu() {
+  ctxMenu.classList.add("hidden");
+  ctxMenu.innerHTML = "";
+}
+
+function showContextMenu(x, y, items) {
+  ctxMenu.innerHTML = "";
+  for (const item of items) {
+    if (item.sep) {
+      const sep = document.createElement("div");
+      sep.className = "context-sep";
+      ctxMenu.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement("button");
+    btn.className = `context-item${item.danger ? " danger" : ""}`;
+    btn.textContent = item.label;
+    btn.disabled = !!item.disabled;
+    btn.addEventListener("click", async () => {
+      hideContextMenu();
+      if (item.onClick) await item.onClick();
+    });
+    ctxMenu.appendChild(btn);
+  }
+  ctxMenu.classList.remove("hidden");
+  const rect = ctxMenu.getBoundingClientRect();
+  const clampedX = Math.min(x, window.innerWidth - rect.width - 10);
+  const clampedY = Math.min(y, window.innerHeight - rect.height - 10);
+  ctxMenu.style.left = `${Math.max(8, clampedX)}px`;
+  ctxMenu.style.top = `${Math.max(8, clampedY)}px`;
+}
+
+document.addEventListener("mousedown", (e) => {
+  if (!ctxMenu.classList.contains("hidden") && !e.target.closest("#contextMenu")) {
+    hideContextMenu();
+  }
+});
+window.addEventListener("blur", hideContextMenu);
+window.addEventListener("resize", hideContextMenu);
+document.querySelector(".content").addEventListener("scroll", hideContextMenu);
+
+// --- Data loading ---
 async function refreshStatus() {
   try {
     const data = await invoke("get_status");
@@ -116,6 +214,7 @@ function renderTopbar() {
   $("idleRunningBadge").textContent = String(state.runningIdle.length);
 }
 
+// --- C# Vertical Account Cards ---
 function renderAccounts() {
   const errEl = $("accountsError");
   const grid = $("accountsGrid");
@@ -135,49 +234,28 @@ function renderAccounts() {
   grid.innerHTML = state.accounts
     .map((acc) => {
       const display = acc.remark || acc.persona_name || acc.account_name;
-      const avatarHtml = acc.avatar_data_url
-        ? `<img class="avatar" src="${acc.avatar_data_url}" alt="" />`
-        : `<div class="avatar">${escapeHtml(display.charAt(0).toUpperCase())}</div>`;
-      const recentBadge = acc.most_recent ? `<span class="tag tag-recent">最近登录</span>` : "";
-      const subParts = [acc.account_name];
-      if (acc.remark && acc.persona_name && acc.remark !== acc.persona_name) {
-        subParts.push(acc.persona_name);
-      }
-      subParts.push(formatTimestamp(acc.timestamp));
+      const mediaHtml = acc.avatar_data_url
+        ? `<img src="${acc.avatar_data_url}" alt="" />`
+        : `<div class="account-avatar-fallback">${escapeHtml(display.charAt(0).toUpperCase())}</div>`;
+      const recentHtml = acc.most_recent ? `<span class="pill-recent">最近登录</span>` : "";
+      const subLogin =
+        acc.remark && acc.persona_name && acc.remark !== acc.persona_name
+          ? `${acc.account_name} (${acc.persona_name})`
+          : acc.account_name;
 
       return `
-        <div class="account-card ${acc.most_recent ? "recent" : ""}">
-          <div class="account-top">
-            ${avatarHtml}
-            <div class="account-meta">
-              <div class="account-name-row">
-                <span class="account-display" title="${escapeHtml(display)}">${escapeHtml(display)}</span>
-                ${recentBadge}
-              </div>
-              <div class="account-sub" title="${escapeHtml(subParts.join(" · "))}">${escapeHtml(subParts.join(" · "))}</div>
-            </div>
+        <div class="account-card ${acc.most_recent ? "recent" : ""}"
+             data-steam-id="${escapeHtml(acc.steam_id)}"
+             title="双击切换账号 · 右键或点 ⋯ 打开更多操作">
+          <div class="account-media">
+            ${mediaHtml}
+            <div class="card-status-tl">${recentHtml}</div>
+            <button class="card-more-btn" data-account-more="${escapeHtml(acc.steam_id)}" title="更多操作">⋯</button>
           </div>
-          <div class="account-actions">
-            <button class="btn btn-primary btn-sm" data-action="switch" data-account="${escapeHtml(acc.account_name)}">
-              ⚡ 切换账号
-            </button>
-            <button class="btn btn-secondary btn-sm" data-action="shortcut"
-              data-steam-id="${escapeHtml(acc.steam_id)}"
-              data-account="${escapeHtml(acc.account_name)}"
-              data-display="${escapeHtml(display)}">
-              🖥 桌面快捷方式
-            </button>
-            <button class="btn btn-ghost btn-sm" data-action="remark"
-              data-steam-id="${escapeHtml(acc.steam_id)}"
-              data-account="${escapeHtml(acc.account_name)}"
-              data-remark="${escapeHtml(acc.remark)}">
-              ✎ 备注
-            </button>
-            <button class="btn btn-ghost btn-sm" data-action="delete"
-              data-steam-id="${escapeHtml(acc.steam_id)}"
-              data-account="${escapeHtml(acc.account_name)}" title="从本地记录移除">
-              🗑
-            </button>
+          <div class="account-body">
+            <div class="account-title" title="${escapeHtml(display)}">${escapeHtml(display)}</div>
+            <div class="account-login" title="${escapeHtml(subLogin)}">${escapeHtml(subLogin)}</div>
+            <div class="account-time">${formatTimestamp(acc.timestamp)}</div>
           </div>
         </div>
       `;
@@ -185,6 +263,78 @@ function renderAccounts() {
     .join("");
 }
 
+function openAccountMenu(acc, x, y) {
+  const display = acc.remark || acc.persona_name || acc.account_name;
+  showContextMenu(x, y, [
+    {
+      label: "⚡ 切换此账号",
+      onClick: async () => {
+        try {
+          await invoke("switch_steam_account", { accountName: acc.account_name });
+          showToast(`已平滑关闭 Steam 并切换至 ${display}`, "success");
+          setTimeout(refreshStatus, 2000);
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    },
+    {
+      label: "🖥 发送到桌面快捷方式",
+      onClick: async () => {
+        try {
+          const path = await invoke("create_account_shortcut", {
+            steamId: acc.steam_id,
+            accountName: acc.account_name,
+            displayName: display,
+          });
+          showToast(`已创建桌面快捷方式: ${path}`, "success");
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    },
+    {
+      label: "✎ 编辑备注",
+      onClick: () => {
+        state.editingRemarkSteamId = acc.steam_id;
+        $("remarkTargetDesc").textContent = `账号: ${acc.account_name} (${acc.steam_id})`;
+        $("inputRemark").value = acc.remark || "";
+        openModal("modalRemark");
+        $("inputRemark").focus();
+      },
+    },
+    { sep: true },
+    {
+      label: "🗑 删除本地记录",
+      danger: true,
+      onClick: async () => {
+        if (!confirm(`确定从本地 loginusers.vdf 移除账号「${display}」吗？`)) return;
+        try {
+          await invoke("delete_steam_account", { steamId: acc.steam_id });
+          showToast("已移除本地账号记录", "success");
+          await refreshStatus();
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    },
+  ]);
+}
+
+function buildPosterHtml(appId, name, localCoverUrl) {
+  const [c1, c2] = POSTER_GRADIENTS[appId % POSTER_GRADIENTS.length];
+  const src =
+    localCoverUrl ||
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`;
+  return `
+    <div class="game-poster-fallback" style="background:linear-gradient(155deg,${c1},${c2})">${escapeHtml(name)}</div>
+    <img src="${escapeHtml(src)}" alt="" loading="lazy"
+         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"
+         onerror="this.style.display='none'" />
+  `;
+}
+
+// --- C# Vertical Poster Game Cards ---
 function renderLibrary() {
   const noteEl = $("libraryNote");
   const grid = $("libraryGrid");
@@ -203,12 +353,9 @@ function renderLibrary() {
 
   const kw = ($("inputSearchLibrary").value || "").trim().toLowerCase();
   const onlyInstalled = $("chkOnlyInstalled").checked;
-  const onlyCloud = $("chkOnlyCloud").checked;
-  const savedSet = new Set(state.savedIdleGames.map((g) => g.app_id));
 
   const filtered = state.libraryGames.filter((g) => {
     if (onlyInstalled && !g.installed) return false;
-    if (onlyCloud && !g.has_cloud) return false;
     if (kw && !g.name.toLowerCase().includes(kw) && !String(g.app_id).includes(kw)) return false;
     return true;
   });
@@ -218,7 +365,6 @@ function renderLibrary() {
     return;
   }
 
-  // Cap DOM render to first 200 matches to stay instantaneous even on 3000+ game libraries
   const visible = filtered.slice(0, 200);
   const extraHint =
     filtered.length > 200
@@ -228,38 +374,26 @@ function renderLibrary() {
   grid.innerHTML =
     visible
       .map((g) => {
-        const added = savedSet.has(g.app_id);
+        const posterHtml = buildPosterHtml(g.app_id, g.name, g.cover_data_url);
         return `
-          <div class="game-card">
-            <div>
-              <div class="game-header">
-                <span class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</span>
-                <div style="display:flex;gap:4px;flex-shrink:0">
-                  ${g.installed ? `<span class="tag tag-installed">已安装</span>` : `<span class="tag">未安装</span>`}
-                  ${g.has_cloud ? `<span class="tag tag-cloud">云存档</span>` : ""}
-                </div>
+          <div class="game-card" data-appid="${g.app_id}" title="点击或右键打开操作菜单">
+            <div class="game-poster">
+              ${posterHtml}
+              <div class="card-status-tl">
+                <span class="pill-appid">${g.app_id}</span>
               </div>
-              <div class="game-meta">AppID: ${g.app_id}</div>
+              <button class="card-more-btn" data-game-more="${g.app_id}" title="更多操作">⋯</button>
+              <div class="game-poster-bottom">
+                ${g.installed ? `<span class="poster-chip installed">已安装</span>` : ""}
+                ${g.has_cloud ? `<span class="poster-chip cloud">☁ 云存档</span>` : ""}
+              </div>
             </div>
-            <div class="game-actions">
-              <button class="btn ${added ? "btn-ghost" : "btn-secondary"} btn-sm"
-                data-lib-action="add-idle" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}" ${added ? "disabled" : ""}>
-                ${added ? "已加挂机" : "＋ 挂机"}
-              </button>
-              <button class="btn btn-secondary btn-sm" data-lib-action="achievements" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">
-                🏆 成就
-              </button>
-              <button class="btn btn-secondary btn-sm" data-lib-action="cloud" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">
-                ☁ 云存档
-              </button>
-              <button class="btn btn-ghost btn-sm" data-lib-action="backup" data-appid="${g.app_id}" data-install="${escapeHtml(g.install_path || "")}">
-                💾 备份存档
-              </button>
-              ${
-                g.installed
-                  ? `<button class="btn btn-ghost btn-sm" data-lib-action="launch" data-appid="${g.app_id}" title="启动游戏">▶</button>`
-                  : ""
-              }
+            <div class="game-body">
+              <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
+              <div class="game-sub-row">
+                <span>${g.installed ? "本地就绪" : "未安装"}</span>
+                <span>${g.app_type === "application" ? "软件" : "游戏"}</span>
+              </div>
             </div>
           </div>
         `;
@@ -267,35 +401,117 @@ function renderLibrary() {
       .join("") + extraHint;
 }
 
+function openGameMenu(game, x, y) {
+  const alreadyIdle = state.savedIdleGames.some((g) => g.app_id === game.app_id);
+  const items = [];
+  if (game.installed) {
+    items.push({
+      label: "▶ 启动游戏",
+      onClick: async () => {
+        try {
+          await invoke("launch_steam_game", { appId: game.app_id });
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    });
+  }
+  items.push({
+    label: alreadyIdle ? "✓ 已在挂机列表" : "＋ 加入挂机列表",
+    disabled: alreadyIdle,
+    onClick: async () => {
+      try {
+        state.savedIdleGames = await invoke("add_idle_game", {
+          appId: game.app_id,
+          name: game.name,
+        });
+        renderIdleList();
+        showToast(`已将 ${game.name} 加入挂机列表`, "success");
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+  });
+  items.push({ sep: true });
+  items.push({
+    label: "🏆 成就管理",
+    onClick: () => openAchievementsModal(game.app_id, game.name),
+  });
+  items.push({
+    label: "☁ Steam 云存档管理",
+    onClick: () => openCloudModal(game.app_id, game.name),
+  });
+  items.push({
+    label: "💾 一键备份本地存档",
+    onClick: async () => {
+      try {
+        const res = await invoke("backup_local_saves", {
+          appId: game.app_id,
+          installPath: game.install_path || null,
+        });
+        showToast(`已备份 ${res.files_copied} 个文件 (${formatBytes(res.total_bytes)})`, "success");
+        await invoke("open_folder", { path: res.backup_dir });
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    },
+  });
+  if (game.installed && game.install_path) {
+    items.push({ sep: true });
+    items.push({
+      label: "📁 打开安装目录",
+      onClick: async () => {
+        try {
+          await invoke("open_folder", { path: game.install_path });
+        } catch (err) {
+          showToast(String(err), "error");
+        }
+      },
+    });
+  }
+  showContextMenu(x, y, items);
+}
+
+// --- Idle Poster Cards (matching Library style) ---
 function renderIdleList() {
   const runningMap = new Map(state.runningIdle.map((r) => [r.app_id, r]));
+  const libCoverMap = new Map(state.libraryGames.map((g) => [g.app_id, g.cover_data_url]));
   $("idleCountText").textContent = `(运行中 ${state.runningIdle.length} / 已保存 ${state.savedIdleGames.length})`;
 
   const list = $("idleList");
   if (state.savedIdleGames.length === 0) {
-    list.innerHTML = `<div class="empty-state">尚未添加挂机游戏。可在上方输入 AppID 添加，或在「游戏库」中一键加入。</div>`;
+    list.innerHTML = `<div class="empty-state">尚未添加挂机游戏。可在上方输入 AppID 添加，或在「游戏库」中点击卡片加入。</div>`;
     return;
   }
 
   list.innerHTML = state.savedIdleGames
     .map((g) => {
       const running = runningMap.get(g.app_id);
-      const timerHtml = running
-        ? `<span class="idle-timer" data-started="${running.started_at}">● ${formatDuration(running.started_at)}</span>`
-        : "";
+      const cover = g.cover_data_url || libCoverMap.get(g.app_id) || null;
+      const posterHtml = buildPosterHtml(g.app_id, g.name, cover);
       return `
-        <div class="idle-row ${running ? "running" : ""}">
-          <div class="idle-info">
-            <div class="idle-title">${escapeHtml(g.name)} ${timerHtml}</div>
-            <div class="idle-sub">AppID: ${g.app_id}</div>
+        <div class="idle-card ${running ? "running" : ""}">
+          <div class="game-poster">
+            ${posterHtml}
+            <div class="card-status-tl">
+              <span class="pill-appid">${g.app_id}</span>
+            </div>
+            <button class="card-more-btn" data-idle-action="remove" data-appid="${g.app_id}" title="从挂机列表移除">✕</button>
+            <div class="game-poster-bottom">
+              ${
+                running
+                  ? `<span class="poster-chip running idle-timer" data-started="${running.started_at}">● ${formatDuration(running.started_at)}</span>`
+                  : `<span class="poster-chip">待机</span>`
+              }
+            </div>
           </div>
-          <div class="idle-controls">
+          <div class="game-body">
+            <div class="game-title" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
             ${
               running
-                ? `<button class="btn btn-danger btn-sm" data-idle-action="stop" data-appid="${g.app_id}">■ 停止</button>`
-                : `<button class="btn btn-primary btn-sm" data-idle-action="start" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">▶ 开始挂机</button>`
+                ? `<button class="btn btn-danger btn-sm idle-card-action" data-idle-action="stop" data-appid="${g.app_id}">■ 停止挂机</button>`
+                : `<button class="btn btn-primary btn-sm idle-card-action" data-idle-action="start" data-appid="${g.app_id}" data-name="${escapeHtml(g.name)}">▶ 开始挂机</button>`
             }
-            <button class="btn btn-ghost btn-sm" data-idle-action="remove" data-appid="${g.app_id}" title="移除">✕</button>
           </div>
         </div>
       `;
@@ -320,7 +536,7 @@ async function openAchievementsModal(appId, appName) {
   $("achModalSub").textContent = `AppID: ${appId} · 加载中…`;
   $("inputSearchAch").value = "";
   $("achList").innerHTML = `<div class="empty-state">正在连接 Steam 读取成就列表…</div>`;
-  $("modalAchievements").classList.remove("hidden");
+  openModal("modalAchievements");
 
   try {
     const items = await invoke("get_achievements", { appId });
@@ -361,7 +577,7 @@ function renderAchievementsList() {
             <div style="min-width:0">
               <div class="ach-name">
                 ${escapeHtml(a.name)}
-                ${a.protected ? `<span class="tag tag-protected">受保护</span>` : ""}
+                ${a.protected ? `<span class="tag-protected">受保护</span>` : ""}
               </div>
               <div class="ach-desc">${escapeHtml(a.description || a.id)}</div>
             </div>
@@ -381,7 +597,7 @@ async function openCloudModal(appId, appName) {
   $("cloudModalTitle").textContent = `☁ Steam 云存档 — ${state.cloudAppName}`;
   $("cloudModalSub").textContent = `AppID: ${appId} · 加载中…`;
   $("cloudList").innerHTML = `<div class="empty-state">正在连接 Steam 读取云存档…</div>`;
-  $("modalCloud").classList.remove("hidden");
+  openModal("modalCloud");
   await refreshCloudModal();
 }
 
@@ -434,6 +650,7 @@ setInterval(() => {
 // Tab switching
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
+    hideContextMenu();
     document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
     document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
     tab.classList.add("active");
@@ -456,14 +673,14 @@ $("btnDataDir").addEventListener("click", async () => {
 
 $("btnSteamDir").addEventListener("click", () => {
   $("inputSteamDir").value = state.steamDir || "";
-  $("modalSteamDir").classList.remove("hidden");
+  openModal("modalSteamDir");
   $("inputSteamDir").focus();
 });
-$("btnCancelSteamDir").addEventListener("click", () => $("modalSteamDir").classList.add("hidden"));
+$("btnCancelSteamDir").addEventListener("click", () => closeModal("modalSteamDir"));
 $("btnSaveSteamDir").addEventListener("click", async () => {
   try {
     const saved = await invoke("set_steam_dir", { path: $("inputSteamDir").value.trim() });
-    $("modalSteamDir").classList.add("hidden");
+    closeModal("modalSteamDir");
     showToast(`Steam 路径已保存: ${saved}`, "success");
     state.libraryLoaded = false;
     await refreshStatus();
@@ -472,7 +689,7 @@ $("btnSaveSteamDir").addEventListener("click", async () => {
   }
 });
 
-// Account events
+// Account card events (double-click to switch, click ⋯ or right-click for menu)
 $("btnNewAccount").addEventListener("click", async () => {
   try {
     await invoke("login_new_steam_account");
@@ -483,52 +700,41 @@ $("btnNewAccount").addEventListener("click", async () => {
   }
 });
 
-$("accountsGrid").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-action]");
-  if (!btn) return;
-  const action = btn.dataset.action;
+$("accountsGrid").addEventListener("click", (e) => {
+  const moreBtn = e.target.closest("button[data-account-more]");
+  if (!moreBtn) return;
+  e.stopPropagation();
+  const acc = state.accounts.find((a) => a.steam_id === moreBtn.dataset.accountMore);
+  if (!acc) return;
+  const r = moreBtn.getBoundingClientRect();
+  openAccountMenu(acc, r.left, r.bottom + 4);
+});
 
-  if (action === "switch") {
-    btn.disabled = true;
-    try {
-      await invoke("switch_steam_account", { accountName: btn.dataset.account });
-      showToast(`已平滑关闭 Steam 并切换至 ${btn.dataset.account}`, "success");
-      setTimeout(refreshStatus, 2500);
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      btn.disabled = false;
-    }
-  } else if (action === "shortcut") {
-    try {
-      const path = await invoke("create_account_shortcut", {
-        steamId: btn.dataset.steamId,
-        accountName: btn.dataset.account,
-        displayName: btn.dataset.display,
-      });
-      showToast(`已创建桌面快捷方式: ${path}`, "success");
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  } else if (action === "remark") {
-    state.editingRemarkSteamId = btn.dataset.steamId;
-    $("remarkTargetDesc").textContent = `账号: ${btn.dataset.account} (${btn.dataset.steamId})`;
-    $("inputRemark").value = btn.dataset.remark || "";
-    $("modalRemark").classList.remove("hidden");
-    $("inputRemark").focus();
-  } else if (action === "delete") {
-    if (!confirm(`确定从本地 loginusers.vdf 移除账号「${btn.dataset.account}」吗？`)) return;
-    try {
-      await invoke("delete_steam_account", { steamId: btn.dataset.steamId });
-      showToast("已移除本地账号记录", "success");
-      await refreshStatus();
-    } catch (err) {
-      showToast(String(err), "error");
-    }
+$("accountsGrid").addEventListener("contextmenu", (e) => {
+  const card = e.target.closest(".account-card[data-steam-id]");
+  if (!card) return;
+  e.preventDefault();
+  const acc = state.accounts.find((a) => a.steam_id === card.dataset.steamId);
+  if (acc) openAccountMenu(acc, e.clientX, e.clientY);
+});
+
+$("accountsGrid").addEventListener("dblclick", async (e) => {
+  if (e.target.closest("button[data-account-more]")) return;
+  const card = e.target.closest(".account-card[data-steam-id]");
+  if (!card) return;
+  const acc = state.accounts.find((a) => a.steam_id === card.dataset.steamId);
+  if (!acc) return;
+  const display = acc.remark || acc.persona_name || acc.account_name;
+  try {
+    await invoke("switch_steam_account", { accountName: acc.account_name });
+    showToast(`已平滑关闭 Steam 并切换至 ${display}`, "success");
+    setTimeout(refreshStatus, 2000);
+  } catch (err) {
+    showToast(String(err), "error");
   }
 });
 
-$("btnCancelRemark").addEventListener("click", () => $("modalRemark").classList.add("hidden"));
+$("btnCancelRemark").addEventListener("click", () => closeModal("modalRemark"));
 $("btnSaveRemark").addEventListener("click", async () => {
   if (!state.editingRemarkSteamId) return;
   try {
@@ -536,7 +742,7 @@ $("btnSaveRemark").addEventListener("click", async () => {
       steamId: state.editingRemarkSteamId,
       remark: $("inputRemark").value,
     });
-    $("modalRemark").classList.add("hidden");
+    closeModal("modalRemark");
     showToast("备注已更新", "success");
     await refreshStatus();
   } catch (err) {
@@ -544,68 +750,35 @@ $("btnSaveRemark").addEventListener("click", async () => {
   }
 });
 
-// Library events
+// Library card events (click / ⋯ / right-click opens Fluent action menu)
 $("btnLoadLibrary").addEventListener("click", loadLibrary);
 $("inputSearchLibrary").addEventListener("input", renderLibrary);
 $("chkOnlyInstalled").addEventListener("change", renderLibrary);
-$("chkOnlyCloud").addEventListener("change", renderLibrary);
 
-$("btnQuickAch").addEventListener("click", () => {
-  const id = parseInt($("inputQuickAppId").value, 10);
-  if (!id || id <= 0) return showToast("请先输入有效 AppID", "error");
-  openAchievementsModal(id, `App ${id}`);
-});
-$("btnQuickCloud").addEventListener("click", () => {
-  const id = parseInt($("inputQuickAppId").value, 10);
-  if (!id || id <= 0) return showToast("请先输入有效 AppID", "error");
-  openCloudModal(id, `App ${id}`);
-});
-
-$("libraryGrid").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-lib-action]");
-  if (!btn) return;
-  const action = btn.dataset.libAction;
-  const appId = Number(btn.dataset.appid);
-  const name = btn.dataset.name || `App ${appId}`;
-
-  if (action === "add-idle") {
-    try {
-      state.savedIdleGames = await invoke("add_idle_game", { appId, name });
-      renderLibrary();
-      renderIdleList();
-      showToast(`已将 ${name} 加入挂机列表`, "success");
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  } else if (action === "achievements") {
-    openAchievementsModal(appId, name);
-  } else if (action === "cloud") {
-    openCloudModal(appId, name);
-  } else if (action === "backup") {
-    btn.disabled = true;
-    try {
-      const res = await invoke("backup_local_saves", {
-        appId,
-        installPath: btn.dataset.install || null,
-      });
-      showToast(`已备份 ${res.files_copied} 个文件 (${formatBytes(res.total_bytes)})`, "success");
-      await invoke("open_folder", { path: res.backup_dir });
-    } catch (err) {
-      showToast(String(err), "error");
-    } finally {
-      btn.disabled = false;
-    }
-  } else if (action === "launch") {
-    try {
-      await invoke("launch_steam_game", { appId });
-    } catch (err) {
-      showToast(String(err), "error");
-    }
+$("libraryGrid").addEventListener("click", (e) => {
+  const moreBtn = e.target.closest("button[data-game-more]");
+  const card = e.target.closest(".game-card[data-appid]");
+  if (!card) return;
+  const game = state.libraryGames.find((g) => g.app_id === Number(card.dataset.appid));
+  if (!game) return;
+  if (moreBtn) {
+    const r = moreBtn.getBoundingClientRect();
+    openGameMenu(game, r.left, r.bottom + 4);
+  } else {
+    openGameMenu(game, e.clientX, e.clientY);
   }
 });
 
+$("libraryGrid").addEventListener("contextmenu", (e) => {
+  const card = e.target.closest(".game-card[data-appid]");
+  if (!card) return;
+  e.preventDefault();
+  const game = state.libraryGames.find((g) => g.app_id === Number(card.dataset.appid));
+  if (game) openGameMenu(game, e.clientX, e.clientY);
+});
+
 // Achievements modal events
-$("btnCloseAch").addEventListener("click", () => $("modalAchievements").classList.add("hidden"));
+$("btnCloseAch").addEventListener("click", () => closeModal("modalAchievements"));
 $("inputSearchAch").addEventListener("input", renderAchievementsList);
 $("achList").addEventListener("change", (e) => {
   const cb = e.target.closest("input[data-ach-id]");
@@ -650,7 +823,7 @@ $("btnAchSave").addEventListener("click", async () => {
 });
 
 // Cloud modal events
-$("btnCloseCloud").addEventListener("click", () => $("modalCloud").classList.add("hidden"));
+$("btnCloseCloud").addEventListener("click", () => closeModal("modalCloud"));
 $("btnCloudRefresh").addEventListener("click", refreshCloudModal);
 $("btnCloudUpload").addEventListener("click", async () => {
   const fileName = $("inputCloudRemoteName").value.trim();
@@ -700,7 +873,6 @@ $("btnAddIdle").addEventListener("click", async () => {
     $("inputAppId").value = "";
     $("inputAppName").value = "";
     renderIdleList();
-    renderLibrary();
     showToast(`已添加 AppID ${appId}`, "success");
   } catch (err) {
     showToast(String(err), "error");

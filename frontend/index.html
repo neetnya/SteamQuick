@@ -13,7 +13,7 @@
         <div class="brand-logo">⚡</div>
         <div>
           <div class="brand-title">SteamQuick</div>
-          <div class="brand-sub">极简 Steam 切号 · 游戏库 · 挂时长（关窗缩至托盘）</div>
+          <div class="brand-sub">Steam 切号 · 游戏库 · 挂时长（关窗缩至托盘）</div>
         </div>
       </div>
 
@@ -45,59 +45,56 @@
     </nav>
 
     <main class="content">
-      <!-- 账号切换面板 -->
+      <!-- 账号切换面板（C# 竖向头像卡片风格） -->
       <section id="panel-accounts" class="panel active">
         <div class="panel-toolbar">
           <div class="hint">
-            切换前会自动平滑关闭 Steam（保护云同步）；点 <strong>桌面快捷方式</strong> 生成独立 <code>.lnk</code>，双击免开本软件直切。
+            双击卡片即可平滑切号；右键或点卡片右上角 <strong>⋯</strong> 可发送到桌面快捷方式（双击免开本软件直切）。
           </div>
-          <button id="btnNewAccount" class="btn btn-secondary">＋ 登录新账号</button>
+          <button id="btnNewAccount" class="btn btn-primary btn-sm">＋ 登录新账号</button>
         </div>
 
         <div id="accountsError" class="alert hidden"></div>
-        <div id="accountsGrid" class="accounts-grid"></div>
+        <div id="accountsGrid" class="accounts-wrap"></div>
       </section>
 
-      <!-- 游戏库面板 -->
+      <!-- 游戏库面板（C# 竖版封面海报卡片风格） -->
       <section id="panel-library" class="panel">
         <div class="library-toolbar">
           <input id="inputSearchLibrary" type="text" placeholder="搜索游戏名或 AppID…" class="input input-search" />
           <label class="checkbox-label">
             <input id="chkOnlyInstalled" type="checkbox" /> 仅已安装
           </label>
-          <label class="checkbox-label">
-            <input id="chkOnlyCloud" type="checkbox" /> 仅支持云存档
-          </label>
           <div class="spacer"></div>
-          <input id="inputQuickAppId" type="number" min="1" placeholder="按 AppID 直达" class="input input-quick-id" />
-          <button id="btnQuickAch" class="btn btn-secondary btn-sm">🏆 成就</button>
-          <button id="btnQuickCloud" class="btn btn-secondary btn-sm">☁ 云存档</button>
           <button id="btnLoadLibrary" class="btn btn-primary btn-sm">↻ 扫描游戏库</button>
         </div>
 
         <div id="libraryNote" class="alert hidden"></div>
-        <div id="libraryGrid" class="library-grid"></div>
+        <div id="libraryGrid" class="library-wrap"></div>
       </section>
 
-      <!-- 挂时长面板 -->
+      <!-- 挂时长面板（卡片风格） -->
       <section id="panel-idle" class="panel">
         <div class="idle-add-bar">
           <input id="inputAppId" type="number" min="1" placeholder="输入 Steam AppID（如 730）" class="input input-appid" />
           <input id="inputAppName" type="text" placeholder="游戏名称（可选）" class="input input-name" />
-          <button id="btnAddIdle" class="btn btn-primary">＋ 添加</button>
+          <button id="btnAddIdle" class="btn btn-primary btn-sm">＋ 添加</button>
           <div class="spacer"></div>
-          <button id="btnStartAll" class="btn btn-secondary">▶ 全部开始</button>
-          <button id="btnStopAll" class="btn btn-danger">■ 全部停止</button>
+          <button id="btnStartAll" class="btn btn-secondary btn-sm">▶ 全部开始</button>
+          <button id="btnStopAll" class="btn btn-danger btn-sm">■ 全部停止</button>
         </div>
 
         <div class="section-header">
           <span>挂机列表 <small id="idleCountText" class="muted"></small></span>
-          <span class="muted">关闭主窗口后自动缩至托盘继续后台挂机；右键托盘可完全退出</span>
+          <span class="muted">关窗自动缩至托盘后台挂机 · 右键托盘可退出</span>
         </div>
-        <div id="idleList" class="idle-list"></div>
+        <div id="idleList" class="idle-wrap"></div>
       </section>
     </main>
   </div>
+
+  <!-- 通用卡片浮层菜单（右键 / ⋯ 按钮共用） -->
+  <div id="contextMenu" class="context-menu hidden"></div>
 
   <!-- Steam 路径设置弹窗 -->
   <div id="modalSteamDir" class="modal-backdrop hidden">
