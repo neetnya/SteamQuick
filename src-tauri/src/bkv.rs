@@ -167,8 +167,6 @@ pub struct AppInfoEntry {
     pub app_id: u32,
     pub name: String,
     pub app_type: String,
-    pub has_cloud: bool,
-    pub cloud_quota: i64,
 }
 
 fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
@@ -206,19 +204,10 @@ fn extract_app_entry(app_id: u32, root: &BkvValue) -> Option<AppInfoEntry> {
     });
     let name = localized.unwrap_or(base_name);
 
-    let ufs = appinfo.get_ci("ufs");
-    let cloud_quota = ufs
-        .and_then(|u| u.get_ci("quota"))
-        .and_then(|v| v.as_i32())
-        .unwrap_or(0) as i64;
-    let has_cloud = cloud_quota > 0;
-
     Some(AppInfoEntry {
         app_id,
         name,
         app_type,
-        has_cloud,
-        cloud_quota,
     })
 }
 

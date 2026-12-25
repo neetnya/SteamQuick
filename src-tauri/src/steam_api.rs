@@ -2,7 +2,6 @@ use crate::bkv::load_binary_kv_file;
 use crate::steam::resolve_steam_dir;
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
-use std::fs;
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -58,9 +57,6 @@ struct ISteamClient018VTable {
     _get_i_steam_game_server_stats: *const c_void,
     get_i_steam_apps:
         unsafe extern "C" fn(this: *mut c_void, user: c_int, pipe: c_int, ver: *const c_char) -> *mut c_void,
-    _get_i_steam_networking: *const c_void,
-    get_i_steam_remote_storage:
-        unsafe extern "C" fn(this: *mut c_void, user: c_int, pipe: c_int, ver: *const c_char) -> *mut c_void,
 }
 
 #[repr(C)]
@@ -95,31 +91,6 @@ struct ISteamUserStats011VTable {
     _get_achievement_icon: *const c_void,
     get_achievement_display_attribute:
         unsafe extern "C" fn(this: *mut c_void, name: *const c_char, key: *const c_char) -> *const c_char,
-}
-
-#[repr(C)]
-struct ISteamRemoteStorage014VTable {
-    file_write: unsafe extern "C" fn(this: *mut c_void, file: *const c_char, data: *const u8, len: c_int) -> bool,
-    file_read: unsafe extern "C" fn(this: *mut c_void, file: *const c_char, data: *mut u8, len: c_int) -> c_int,
-    _file_forget: *const c_void,
-    file_delete: unsafe extern "C" fn(this: *mut c_void, file: *const c_char) -> bool,
-    _4: *const c_void,
-    _5: *const c_void,
-    _6: *const c_void,
-    _7: *const c_void,
-    _8: *const c_void,
-    _9: *const c_void,
-    _file_exists: *const c_void,
-    file_persisted: unsafe extern "C" fn(this: *mut c_void, file: *const c_char) -> bool,
-    get_file_size: unsafe extern "C" fn(this: *mut c_void, file: *const c_char) -> c_int,
-    get_file_timestamp: unsafe extern "C" fn(this: *mut c_void, file: *const c_char) -> i64,
-    _get_sync_platforms: *const c_void,
-    get_file_count: unsafe extern "C" fn(this: *mut c_void) -> c_int,
-    get_file_name_and_size:
-        unsafe extern "C" fn(this: *mut c_void, index: c_int, size_out: *mut c_int) -> *const c_char,
-    get_quota: unsafe extern "C" fn(this: *mut c_void, total: *mut u64, avail: *mut u64) -> bool,
-    is_cloud_enabled_for_account: unsafe extern "C" fn(this: *mut c_void) -> bool,
-    is_cloud_enabled_for_app: unsafe extern "C" fn(this: *mut c_void) -> bool,
 }
 
 type CreateInterfaceFn =
@@ -272,23 +243,6 @@ pub struct AchievementItem {
     pub protected: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudFileItem {
-    pub name: String,
-    pub size: i32,
-    pub timestamp: i64,
-    pub persisted: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudSnapshot {
-    pub account_enabled: bool,
-    pub app_enabled: bool,
-    pub total_bytes: u64,
-    pub available_bytes: u64,
-    pub files: Vec<CloudFileItem>,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum SteamOpRequest {
@@ -302,23 +256,6 @@ pub enum SteamOpRequest {
         app_id: u32,
         unlock: Vec<String>,
         lock: Vec<String>,
-    },
-    ListCloud {
-        app_id: u32,
-    },
-    DownloadCloud {
-        app_id: u32,
-        file_name: String,
-        dest_path: String,
-    },
-    UploadCloud {
-        app_id: u32,
-        file_name: String,
-        src_path: String,
-    },
-    DeleteCloud {
-        app_id: u32,
-        file_name: String,
     },
 }
 
@@ -556,147 +493,6 @@ fn execute_op(req: SteamOpRequest, custom_steam_dir: Option<&str>) -> Result<ser
                     return Err(format!("Steam 拒绝保存成就更改 (EResult={store_res})"));
                 }
                 Ok(serde_json::json!({ "saved": true }))
-            }
-        }
-        SteamOpRequest::ListCloud { app_id } => {
-            let sess = SteamSession::open(app_id, custom_steam_dir)?;
-            unsafe {
-                let rs_ptr = (sess.client_vt.get_i_steam_remote_storage)(
-                    sess.client_ptr,
-                    sess.user,
-                    sess.pipe,
-                    CStr::from_bytes_with_nul(b"STEAMREMOTESTORAGE_INTERFACE_VERSION012\0")
-                        .unwrap()
-                        .as_ptr(),
-                );
-                if rs_ptr.is_null() {
-                    return Err("获取 ISteamRemoteStorage 失败".to_string());
-                }
-                let vt = &**(rs_ptr as *const *const ISteamRemoteStorage014VTable);
-                let account_enabled = (vt.is_cloud_enabled_for_account)(rs_ptr);
-                let app_enabled = (vt.is_cloud_enabled_for_app)(rs_ptr);
-                let mut total_bytes: u64 = 0;
-                let mut available_bytes: u64 = 0;
-                let _ = (vt.get_quota)(rs_ptr, &mut total_bytes, &mut available_bytes);
-                let count = (vt.get_file_count)(rs_ptr).max(0);
-                let mut files = Vec::with_capacity(count as usize);
-                for i in 0..count {
-                    let mut size: c_int = 0;
-                    let name_ptr = (vt.get_file_name_and_size)(rs_ptr, i, &mut size);
-                    if name_ptr.is_null() {
-                        continue;
-                    }
-                    let name = CStr::from_ptr(name_ptr).to_string_lossy().into_owned();
-                    let timestamp = (vt.get_file_timestamp)(rs_ptr, name_ptr);
-                    let persisted = (vt.file_persisted)(rs_ptr, name_ptr);
-                    files.push(CloudFileItem {
-                        name,
-                        size,
-                        timestamp,
-                        persisted,
-                    });
-                }
-                files.sort_by(|a, b| a.name.cmp(&b.name));
-                Ok(serde_json::to_value(CloudSnapshot {
-                    account_enabled,
-                    app_enabled,
-                    total_bytes,
-                    available_bytes,
-                    files,
-                })
-                .unwrap())
-            }
-        }
-        SteamOpRequest::DownloadCloud {
-            app_id,
-            file_name,
-            dest_path,
-        } => {
-            let sess = SteamSession::open(app_id, custom_steam_dir)?;
-            unsafe {
-                let rs_ptr = (sess.client_vt.get_i_steam_remote_storage)(
-                    sess.client_ptr,
-                    sess.user,
-                    sess.pipe,
-                    CStr::from_bytes_with_nul(b"STEAMREMOTESTORAGE_INTERFACE_VERSION012\0")
-                        .unwrap()
-                        .as_ptr(),
-                );
-                if rs_ptr.is_null() {
-                    return Err("获取 ISteamRemoteStorage 失败".to_string());
-                }
-                let vt = &**(rs_ptr as *const *const ISteamRemoteStorage014VTable);
-                let c_name = CString::new(file_name.as_str()).map_err(|_| "文件名无效")?;
-                let size = (vt.get_file_size)(rs_ptr, c_name.as_ptr());
-                if size < 0 {
-                    return Err("云端文件不存在或大小无效".to_string());
-                }
-                let mut buf = vec![0u8; size as usize];
-                let read = if size > 0 {
-                    (vt.file_read)(rs_ptr, c_name.as_ptr(), buf.as_mut_ptr(), size)
-                } else {
-                    0
-                };
-                if read < 0 {
-                    return Err("读取云端文件失败".to_string());
-                }
-                buf.truncate(read as usize);
-                let dest = PathBuf::from(&dest_path);
-                if let Some(p) = dest.parent() {
-                    fs::create_dir_all(p).map_err(|e| format!("创建导出目录失败: {e}"))?;
-                }
-                fs::write(&dest, &buf).map_err(|e| format!("写入导出文件失败: {e}"))?;
-                Ok(serde_json::json!({ "saved_to": dest_path, "bytes": buf.len() }))
-            }
-        }
-        SteamOpRequest::UploadCloud {
-            app_id,
-            file_name,
-            src_path,
-        } => {
-            let bytes = fs::read(&src_path).map_err(|e| format!("读取本地文件失败: {e}"))?;
-            let sess = SteamSession::open(app_id, custom_steam_dir)?;
-            unsafe {
-                let rs_ptr = (sess.client_vt.get_i_steam_remote_storage)(
-                    sess.client_ptr,
-                    sess.user,
-                    sess.pipe,
-                    CStr::from_bytes_with_nul(b"STEAMREMOTESTORAGE_INTERFACE_VERSION012\0")
-                        .unwrap()
-                        .as_ptr(),
-                );
-                if rs_ptr.is_null() {
-                    return Err("获取 ISteamRemoteStorage 失败".to_string());
-                }
-                let vt = &**(rs_ptr as *const *const ISteamRemoteStorage014VTable);
-                let c_name = CString::new(file_name.as_str()).map_err(|_| "云端文件名无效")?;
-                let ok = (vt.file_write)(rs_ptr, c_name.as_ptr(), bytes.as_ptr(), bytes.len() as c_int);
-                if !ok {
-                    return Err("上传至 Steam 云存档失败（可能超过配额或云同步未开启）".to_string());
-                }
-                Ok(serde_json::json!({ "uploaded": file_name, "bytes": bytes.len() }))
-            }
-        }
-        SteamOpRequest::DeleteCloud { app_id, file_name } => {
-            let sess = SteamSession::open(app_id, custom_steam_dir)?;
-            unsafe {
-                let rs_ptr = (sess.client_vt.get_i_steam_remote_storage)(
-                    sess.client_ptr,
-                    sess.user,
-                    sess.pipe,
-                    CStr::from_bytes_with_nul(b"STEAMREMOTESTORAGE_INTERFACE_VERSION012\0")
-                        .unwrap()
-                        .as_ptr(),
-                );
-                if rs_ptr.is_null() {
-                    return Err("获取 ISteamRemoteStorage 失败".to_string());
-                }
-                let vt = &**(rs_ptr as *const *const ISteamRemoteStorage014VTable);
-                let c_name = CString::new(file_name.as_str()).map_err(|_| "文件名无效")?;
-                if !(vt.file_delete)(rs_ptr, c_name.as_ptr()) {
-                    return Err("删除云存档失败".to_string());
-                }
-                Ok(serde_json::json!({ "deleted": file_name }))
             }
         }
     }

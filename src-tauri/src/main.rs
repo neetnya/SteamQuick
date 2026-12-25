@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use steam::SteamAccountInfo;
-use steam_api::{invoke_steam_op, AchievementItem, CloudSnapshot, SteamOpRequest};
+use steam_api::{invoke_steam_op, AchievementItem, SteamOpRequest};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
@@ -61,7 +61,6 @@ struct LibraryGameItem {
     name: String,
     installed: bool,
     install_path: Option<String>,
-    has_cloud: bool,
     app_type: String,
     cover_data_url: Option<String>,
 }
@@ -362,7 +361,6 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                     name: entry.name.clone(),
                     installed: inst.is_some(),
                     install_path,
-                    has_cloud: entry.has_cloud,
                     app_type: entry.app_type.clone(),
                     cover_data_url: steam::load_game_cover_data_url(&steam_dir, id),
                 });
@@ -390,7 +388,6 @@ fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
                             .to_string(),
                     )
                 },
-                has_cloud: info.map(|i| i.has_cloud).unwrap_or(false),
                 app_type: info
                     .map(|i| i.app_type.clone())
                     .unwrap_or_else(|| "game".to_string()),
@@ -438,86 +435,6 @@ fn apply_achievements(
             unlock,
             lock,
         },
-        custom_dir.as_deref(),
-    )?;
-    Ok(())
-}
-
-#[tauri::command]
-fn get_cloud_files(app_id: u32, state: State<AppState>) -> Result<CloudSnapshot, String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行，请先启动并登录 Steam".to_string());
-    }
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    invoke_steam_op(&SteamOpRequest::ListCloud { app_id }, custom_dir.as_deref())
-}
-
-#[tauri::command]
-fn download_cloud_file(
-    app_id: u32,
-    file_name: String,
-    state: State<AppState>,
-) -> Result<String, String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行".to_string());
-    }
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let safe_rel = file_name
-        .replace("..", "_")
-        .replace(':', "_")
-        .replace('/', "\\")
-        .trim_start_matches('\\')
-        .to_string();
-    let dest = app_data_dir()
-        .join("cloud_exports")
-        .join(app_id.to_string())
-        .join(safe_rel);
-    let dest_str = dest.to_string_lossy().to_string();
-    let _: serde_json::Value = invoke_steam_op(
-        &SteamOpRequest::DownloadCloud {
-            app_id,
-            file_name,
-            dest_path: dest_str.clone(),
-        },
-        custom_dir.as_deref(),
-    )?;
-    Ok(dest_str)
-}
-
-#[tauri::command]
-fn upload_cloud_file(
-    app_id: u32,
-    file_name: String,
-    src_path: String,
-    state: State<AppState>,
-) -> Result<(), String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行".to_string());
-    }
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let _: serde_json::Value = invoke_steam_op(
-        &SteamOpRequest::UploadCloud {
-            app_id,
-            file_name,
-            src_path,
-        },
-        custom_dir.as_deref(),
-    )?;
-    Ok(())
-}
-
-#[tauri::command]
-fn delete_cloud_file(
-    app_id: u32,
-    file_name: String,
-    state: State<AppState>,
-) -> Result<(), String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行".to_string());
-    }
-    let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let _: serde_json::Value = invoke_steam_op(
-        &SteamOpRequest::DeleteCloud { app_id, file_name },
         custom_dir.as_deref(),
     )?;
     Ok(())
@@ -641,7 +558,7 @@ fn main() {
         std::process::exit(code);
     }
 
-    // Fast path 3: Isolated short-lived Steam API helper (owned check / achievements / cloud saves)
+    // Fast path 3: Isolated short-lived Steam API helper (owned check / achievements)
     if has_cli_flag(&args, "--steam-op") {
         let cfg = load_config();
         let steam_dir = parse_cli_flag(&args, "--steam-dir").or(cfg.steam_dir);
@@ -669,7 +586,7 @@ fn main() {
             let menu = build_tray_menu(app.handle())?;
             let mut builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
-                .tooltip("SteamQuick - 切号 / 挂时长 / 成就 / 云存档")
+                .tooltip("SteamQuick - 切号 / 挂时长 / 成就")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -732,10 +649,6 @@ fn main() {
             get_library_games,
             get_achievements,
             apply_achievements,
-            get_cloud_files,
-            download_cloud_file,
-            upload_cloud_file,
-            delete_cloud_file,
             open_folder,
             open_app_data_dir,
             add_idle_game,

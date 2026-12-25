@@ -231,7 +231,7 @@ body.modal-open .content {
   flex: 1 0 auto;
 }
 
-.library-toolbar, .idle-toolbar, .modal-toolbar, .cloud-upload-bar {
+.library-toolbar, .idle-toolbar, .modal-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -389,8 +389,6 @@ body.modal-open .content {
 .input-appid { width: 155px; }
 .input-name { width: 185px; }
 .input-search { width: 210px; }
-.input-cloud-name { width: 190px; }
-.input-cloud-path { flex: 1; min-width: 180px; }
 .input-full { width: 100%; }
 
 /* ============================================================
@@ -653,10 +651,6 @@ body.modal-open .content {
   color: var(--accent);
 }
 
-.poster-chip.cloud {
-  color: var(--success);
-}
-
 .game-body {
   padding: 9px 10px 10px;
   flex: 1;
@@ -696,13 +690,6 @@ body.modal-open .content {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-}
-
-.cloud-icon {
-  display: inline-flex;
-  align-items: center;
-  color: var(--success);
-  opacity: 0.9;
 }
 
 /* ============================================================
@@ -907,7 +894,7 @@ body.modal-open .content {
   padding-right: 4px;
 }
 
-.ach-row, .cloud-row {
+.ach-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -951,11 +938,6 @@ body.modal-open .content {
   color: var(--warning);
   margin-left: 4px;
 }
-
-.cloud-left { min-width: 0; flex: 1; }
-.cloud-name { font-weight: 600; font-size: 13px; color: var(--text); word-break: break-all; }
-.cloud-sub { font-size: 11.5px; color: var(--muted); }
-.cloud-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
 /* ============================================================
    Toasts

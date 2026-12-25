@@ -16,9 +16,6 @@ const state = {
   achAppName: "",
   achItems: [],
   achCheckedMap: new Map(),
-  cloudAppId: null,
-  cloudAppName: "",
-  cloudSnapshot: null,
 };
 
 const POSTER_GRADIENTS = [
@@ -31,8 +28,6 @@ const POSTER_GRADIENTS = [
   ["#db2777", "#831843"],
   ["#475569", "#1e293b"],
 ];
-
-const CLOUD_ICON_SVG = `<span class="cloud-icon" title="支持 Steam 云存档" aria-label="支持 Steam 云存档"><svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 15h9.2a3.3 3.3 0 0 0 .5-6.56A4.7 4.7 0 0 0 6.1 7.2 3.6 3.6 0 0 0 5.5 15Z"/></svg></span>`;
 
 function $(id) {
   return document.getElementById(id);
@@ -67,18 +62,6 @@ function formatTimestamp(ts) {
   const d = new Date(ts * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = bytes;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
 // --- Modal helpers with strict scroll isolation ---
@@ -389,7 +372,6 @@ function renderLibrary() {
               <div class="game-sub-row">
                 <span class="game-sub-status ${g.installed ? "ready" : ""}">${g.installed ? "本地就绪" : "未安装"}</span>
                 <span class="game-sub-right">
-                  ${g.has_cloud ? CLOUD_ICON_SVG : ""}
                   <span>${g.app_type === "application" ? "软件" : "游戏"}</span>
                 </span>
               </div>
@@ -423,10 +405,6 @@ function openGameMenu(game, x, y) {
   items.push({
     label: "成就管理",
     onClick: () => openAchievementsModal(game.app_id, game.name),
-  });
-  items.push({
-    label: "Steam 云存档管理",
-    onClick: () => openCloudModal(game.app_id, game.name),
   });
   if (game.installed && game.install_path) {
     items.push({ sep: true });
@@ -600,56 +578,6 @@ function renderAchievementsList() {
         </label>
       `;
     })
-    .join("");
-}
-
-// --- Cloud Saves Modal ---
-async function openCloudModal(appId, appName) {
-  state.cloudAppId = appId;
-  state.cloudAppName = appName || `App ${appId}`;
-  state.cloudSnapshot = null;
-  $("cloudModalTitle").textContent = `Steam 云存档 — ${state.cloudAppName}`;
-  $("cloudModalSub").textContent = `AppID: ${appId} · 加载中…`;
-  $("cloudList").innerHTML = `<div class="empty-state">正在连接 Steam 读取云存档…</div>`;
-  openModal("modalCloud");
-  await refreshCloudModal();
-}
-
-async function refreshCloudModal() {
-  if (!state.cloudAppId) return;
-  try {
-    const snap = await invoke("get_cloud_files", { appId: state.cloudAppId });
-    state.cloudSnapshot = snap;
-    const used = Math.max(0, (snap.total_bytes || 0) - (snap.available_bytes || 0));
-    $("cloudModalSub").textContent = `AppID: ${state.cloudAppId} · 云同步: ${snap.app_enabled ? "已开启" : "未开启"} · 配额: ${formatBytes(used)} / ${formatBytes(snap.total_bytes)} · 共 ${snap.files.length} 个文件`;
-    renderCloudList();
-  } catch (err) {
-    $("cloudModalSub").textContent = `加载失败`;
-    $("cloudList").innerHTML = `<div class="alert">${escapeHtml(String(err))}</div>`;
-  }
-}
-
-function renderCloudList() {
-  const snap = state.cloudSnapshot;
-  if (!snap || !snap.files || snap.files.length === 0) {
-    $("cloudList").innerHTML = `<div class="empty-state">暂无云存档</div>`;
-    return;
-  }
-  $("cloudList").innerHTML = snap.files
-    .map(
-      (f) => `
-      <div class="cloud-row">
-        <div class="cloud-left">
-          <div class="cloud-name">${escapeHtml(f.name)}</div>
-          <div class="cloud-sub">${formatBytes(f.size)} · 更新于 ${formatTimestamp(f.timestamp)} · ${f.persisted ? "已同步云端" : "仅本地缓存"}</div>
-        </div>
-        <div class="cloud-actions">
-          <button class="btn btn-secondary btn-sm" data-cloud-action="download" data-file="${escapeHtml(f.name)}">导出</button>
-          <button class="btn btn-danger btn-sm" data-cloud-action="delete" data-file="${escapeHtml(f.name)}">删除</button>
-        </div>
-      </div>
-    `
-    )
     .join("");
 }
 
@@ -834,47 +762,6 @@ $("btnAchSave").addEventListener("click", async () => {
     showToast(String(err), "error");
   } finally {
     $("btnAchSave").disabled = false;
-  }
-});
-
-// Cloud modal events
-$("btnCloseCloud").addEventListener("click", () => closeModal("modalCloud"));
-$("btnCloudRefresh").addEventListener("click", refreshCloudModal);
-$("btnCloudUpload").addEventListener("click", async () => {
-  const fileName = $("inputCloudRemoteName").value.trim();
-  const srcPath = $("inputCloudLocalPath").value.trim().replace(/^"|"$/g, "");
-  if (!fileName || !srcPath) return showToast("请填写云端文件名和本地文件路径", "error");
-  try {
-    await invoke("upload_cloud_file", { appId: state.cloudAppId, fileName, srcPath });
-    showToast(`已上传至云端: ${fileName}`, "success");
-    await refreshCloudModal();
-  } catch (err) {
-    showToast(String(err), "error");
-  }
-});
-$("cloudList").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-cloud-action]");
-  if (!btn) return;
-  const action = btn.dataset.cloudAction;
-  const fileName = btn.dataset.file;
-
-  if (action === "download") {
-    try {
-      const savedPath = await invoke("download_cloud_file", { appId: state.cloudAppId, fileName });
-      showToast(`已导出到: ${savedPath}`, "success");
-      await invoke("open_folder", { path: savedPath });
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  } else if (action === "delete") {
-    if (!confirm(`确定删除云端文件「${fileName}」吗？此操作不可恢复。`)) return;
-    try {
-      await invoke("delete_cloud_file", { appId: state.cloudAppId, fileName });
-      showToast(`已删除云存档: ${fileName}`, "success");
-      await refreshCloudModal();
-    } catch (err) {
-      showToast(String(err), "error");
-    }
   }
 });
 
