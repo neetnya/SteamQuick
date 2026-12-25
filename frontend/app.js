@@ -403,18 +403,6 @@ function renderLibrary() {
 function openGameMenu(game, x, y) {
   const alreadyIdle = state.savedIdleGames.some((g) => g.app_id === game.app_id);
   const items = [];
-  if (game.installed) {
-    items.push({
-      label: "启动游戏",
-      onClick: async () => {
-        try {
-          await invoke("launch_steam_game", { appId: game.app_id });
-        } catch (err) {
-          showToast(String(err), "error");
-        }
-      },
-    });
-  }
   items.push({
     label: alreadyIdle ? "已在挂机列表" : "加入挂机列表",
     disabled: alreadyIdle,
@@ -806,7 +794,7 @@ $("btnSaveRemark").addEventListener("click", async () => {
   }
 });
 
-// Library card events (right-click opens menu; double-click launches installed game)
+// Library events (right-click on cards handled globally)
 $("btnLoadLibrary").addEventListener("click", loadLibrary);
 $("inputSearchLibrary").addEventListener("input", renderLibrary);
 $("libraryFilter").addEventListener("click", (e) => {
@@ -817,19 +805,6 @@ $("libraryFilter").addEventListener("click", (e) => {
     b.classList.toggle("active", b === btn);
   });
   renderLibrary();
-});
-
-$("libraryGrid").addEventListener("dblclick", async (e) => {
-  const card = e.target.closest(".game-card[data-appid]");
-  if (!card) return;
-  const game = state.libraryGames.find((g) => g.app_id === Number(card.dataset.appid));
-  if (game && game.installed) {
-    try {
-      await invoke("launch_steam_game", { appId: game.app_id });
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  }
 });
 
 // Achievements modal events

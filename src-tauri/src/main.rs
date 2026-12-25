@@ -586,15 +586,6 @@ fn open_app_data_dir() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn launch_steam_game(app_id: u32) -> Result<(), String> {
-    Command::new("cmd")
-        .args(["/C", "start", "", &format!("steam://rungameid/{app_id}")])
-        .spawn()
-        .map_err(|e| format!("拉起游戏失败: {e}"))?;
-    Ok(())
-}
-
-#[tauri::command]
 fn add_idle_game(
     app_id: u32,
     name: String,
@@ -788,7 +779,6 @@ fn main() {
             backup_local_saves,
             open_folder,
             open_app_data_dir,
-            launch_steam_game,
             add_idle_game,
             remove_idle_game,
             start_idle_game,
