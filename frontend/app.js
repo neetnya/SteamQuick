@@ -29,6 +29,33 @@ const POSTER_GRADIENTS = [
   ["#475569", "#1e293b"],
 ];
 
+const MEDIA_ORIGIN = `${window.location.protocol}//steammedia.localhost`;
+
+function coverUrl(appId) {
+  return `${MEDIA_ORIGIN}/cover/${appId}`;
+}
+
+function avatarUrl(steamId) {
+  return `${MEDIA_ORIGIN}/avatar/${encodeURIComponent(steamId)}`;
+}
+
+// Capture image load errors globally: swap to CDN fallback once, then hide
+document.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.dataset.fallback) {
+      const next = img.dataset.fallback;
+      delete img.dataset.fallback;
+      img.src = next;
+    } else if (img.classList.contains("poster-img") || img.classList.contains("account-avatar-img")) {
+      img.style.display = "none";
+    }
+  },
+  true
+);
+
 function $(id) {
   return document.getElementById(id);
 }
@@ -220,9 +247,11 @@ function renderAccounts() {
   grid.innerHTML = state.accounts
     .map((acc) => {
       const display = acc.remark || acc.persona_name || acc.account_name;
-      const mediaHtml = acc.avatar_data_url
-        ? `<img src="${acc.avatar_data_url}" alt="" />`
-        : `<div class="account-avatar-fallback">${escapeHtml(display.charAt(0).toUpperCase())}</div>`;
+      const initial = [...display][0]?.toUpperCase() || "?";
+      const mediaHtml = acc.has_avatar
+        ? `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>
+           <img class="account-avatar-img" src="${avatarUrl(acc.steam_id)}" alt="" loading="lazy" />`
+        : `<div class="account-avatar-fallback">${escapeHtml(initial)}</div>`;
       const recentHtml = acc.most_recent ? `<span class="pill-recent">最近登录</span>` : "";
       const subLogin =
         acc.remark && acc.persona_name && acc.remark !== acc.persona_name
@@ -305,16 +334,12 @@ function openAccountMenu(acc, x, y) {
   ]);
 }
 
-function buildPosterHtml(appId, name, localCoverUrl) {
+function buildPosterHtml(appId, name) {
   const [c1, c2] = POSTER_GRADIENTS[appId % POSTER_GRADIENTS.length];
-  const src =
-    localCoverUrl ||
-    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`;
+  const cdnUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`;
   return `
     <div class="game-poster-fallback" style="background:linear-gradient(155deg,${c1},${c2})">${escapeHtml(name)}</div>
-    <img src="${escapeHtml(src)}" alt="" loading="lazy"
-         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"
-         onerror="this.style.display='none'" />
+    <img class="poster-img" src="${coverUrl(appId)}" data-fallback="${escapeHtml(cdnUrl)}" alt="" loading="lazy" />
   `;
 }
 
@@ -358,7 +383,7 @@ function renderLibrary() {
   grid.innerHTML =
     visible
       .map((g) => {
-        const posterHtml = buildPosterHtml(g.app_id, g.name, g.cover_data_url);
+        const posterHtml = buildPosterHtml(g.app_id, g.name);
         return `
           <div class="game-card" data-appid="${g.app_id}">
             <div class="game-poster">
@@ -468,7 +493,6 @@ function openIdleMenu(game, running, x, y) {
 // --- Idle Poster Cards (matching Library style) ---
 function renderIdleList() {
   const runningMap = new Map(state.runningIdle.map((r) => [r.app_id, r]));
-  const libCoverMap = new Map(state.libraryGames.map((g) => [g.app_id, g.cover_data_url]));
   $("idleCountText").textContent = `(运行中 ${state.runningIdle.length} / 已保存 ${state.savedIdleGames.length})`;
 
   const list = $("idleList");
@@ -480,8 +504,7 @@ function renderIdleList() {
   list.innerHTML = state.savedIdleGames
     .map((g) => {
       const running = runningMap.get(g.app_id);
-      const cover = g.cover_data_url || libCoverMap.get(g.app_id) || null;
-      const posterHtml = buildPosterHtml(g.app_id, g.name, cover);
+      const posterHtml = buildPosterHtml(g.app_id, g.name);
       return `
         <div class="idle-card ${running ? "running" : ""}" data-appid="${g.app_id}">
           <div class="game-poster">

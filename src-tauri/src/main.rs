@@ -51,19 +51,12 @@ where
 }
 
 #[derive(Serialize)]
-struct SavedIdleGamePayload {
-    app_id: u32,
-    name: String,
-    cover_data_url: Option<String>,
-}
-
-#[derive(Serialize)]
 struct StatusPayload {
     steam_dir: Option<String>,
     steam_running: bool,
     accounts: Vec<SteamAccountInfo>,
     accounts_error: Option<String>,
-    saved_idle_games: Vec<SavedIdleGamePayload>,
+    saved_idle_games: Vec<SavedIdleGame>,
     running_idle: Vec<RunningIdleInfo>,
 }
 
@@ -74,7 +67,6 @@ struct LibraryGameItem {
     installed: bool,
     install_path: Option<String>,
     app_type: String,
-    cover_data_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -296,17 +288,6 @@ async fn get_status(
         };
 
         let running_idle = idle.lock().unwrap().list_running();
-        let saved_idle_games: Vec<SavedIdleGamePayload> = cfg
-            .idle_games
-            .into_iter()
-            .map(|g| SavedIdleGamePayload {
-                cover_data_url: steam_dir
-                    .as_deref()
-                    .and_then(|d| steam::load_game_cover_data_url(d, g.app_id)),
-                app_id: g.app_id,
-                name: g.name,
-            })
-            .collect();
 
         Ok((
             StatusPayload {
@@ -314,7 +295,7 @@ async fn get_status(
                 steam_running,
                 accounts,
                 accounts_error,
-                saved_idle_games,
+                saved_idle_games: cfg.idle_games,
                 running_idle,
             },
             should_rebuild_tray,
@@ -495,7 +476,6 @@ async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload,
                         installed: inst.is_some(),
                         install_path,
                         app_type: entry.app_type.clone(),
-                        cover_data_url: steam::load_game_cover_data_url(&steam_dir, id),
                     });
                 }
             }
@@ -513,7 +493,6 @@ async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload,
                     app_type: info
                         .map(|i| i.app_type.clone())
                         .unwrap_or_else(|| "game".to_string()),
-                    cover_data_url: steam::load_game_cover_data_url(&steam_dir, g.app_id),
                 });
             }
         }
@@ -765,6 +744,40 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(app_state)
+        .register_asynchronous_uri_scheme_protocol("steammedia", |ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            let custom_dir = ctx
+                .app_handle()
+                .try_state::<AppState>()
+                .and_then(|s| s.config.lock().ok().and_then(|c| c.steam_dir.clone()));
+
+            tauri::async_runtime::spawn_blocking(move || {
+                let media = steam::resolve_steam_dir(custom_dir.as_deref()).and_then(|dir| {
+                    if let Some(id_str) = path.strip_prefix("/cover/") {
+                        let app_id = id_str.trim_matches('/').parse::<u32>().ok()?;
+                        steam::read_game_cover_bytes(&dir, app_id)
+                    } else if let Some(steam_id) = path.strip_prefix("/avatar/") {
+                        steam::read_avatar_bytes(&dir, steam_id.trim_matches('/'))
+                    } else {
+                        None
+                    }
+                });
+
+                let resp = match media {
+                    Some((bytes, mime)) => tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Cache-Control", "public, max-age=3600")
+                        .body(bytes)
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                    None => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                };
+                responder.respond(resp);
+            });
+        })
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
                 apply_light_titlebar(&win);

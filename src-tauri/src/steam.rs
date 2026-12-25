@@ -1,5 +1,4 @@
 use crate::vdf::{parse_vdf, serialize_vdf, VdfValue};
-use base64::Engine;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -32,7 +31,7 @@ pub struct SteamAccountInfo {
     pub most_recent: bool,
     pub allow_auto_login: bool,
     pub timestamp: u64,
-    pub avatar_data_url: Option<String>,
+    pub has_avatar: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -374,7 +373,10 @@ pub fn find_avatar_path(steam_dir: &Path, steam_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn load_avatar_data_url(steam_dir: &Path, steam_id: &str) -> Option<String> {
+pub fn read_avatar_bytes(steam_dir: &Path, steam_id: &str) -> Option<(Vec<u8>, &'static str)> {
+    if steam_id.is_empty() || !steam_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let path = find_avatar_path(steam_dir, steam_id)?;
     let bytes = fs::read(&path).ok()?;
     let mime = match path
@@ -386,11 +388,10 @@ fn load_avatar_data_url(steam_dir: &Path, steam_id: &str) -> Option<String> {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         _ => "image/png",
     };
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    Some((bytes, mime))
 }
 
-pub fn load_game_cover_data_url(steam_dir: &Path, app_id: u32) -> Option<String> {
+pub fn read_game_cover_bytes(steam_dir: &Path, app_id: u32) -> Option<(Vec<u8>, &'static str)> {
     let cache = steam_dir.join("appcache").join("librarycache");
     let candidates = [
         cache.join(format!("{app_id}_library_600x900.jpg")),
@@ -402,8 +403,7 @@ pub fn load_game_cover_data_url(steam_dir: &Path, app_id: u32) -> Option<String>
     for p in candidates {
         if p.exists() {
             if let Ok(bytes) = fs::read(&p) {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                return Some(format!("data:image/jpeg;base64,{b64}"));
+                return Some((bytes, "image/jpeg"));
             }
         }
     }
@@ -447,7 +447,7 @@ pub fn list_accounts(
                 .or_else(|| remarks.get(&account_name))
                 .cloned()
                 .unwrap_or_default();
-            let avatar_data_url = load_avatar_data_url(steam_dir, steam_id);
+            let has_avatar = find_avatar_path(steam_dir, steam_id).is_some();
 
             accounts.push(SteamAccountInfo {
                 steam_id: steam_id.clone(),
@@ -457,7 +457,7 @@ pub fn list_accounts(
                 most_recent,
                 allow_auto_login,
                 timestamp,
-                avatar_data_url,
+                has_avatar,
             });
         }
     }
