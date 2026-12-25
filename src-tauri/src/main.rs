@@ -17,7 +17,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use steam::SteamAccountInfo;
 use steam_api::{invoke_steam_op, AchievementItem, SteamOpRequest};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -34,8 +34,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 struct AppState {
-    config: Mutex<AppConfig>,
-    idle: Mutex<IdleManager>,
+    config: Arc<Mutex<AppConfig>>,
+    idle: Arc<Mutex<IdleManager>>,
+}
+
+async fn run_blocking<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce() -> Result<R, String> + Send + 'static,
+    R: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 #[derive(Serialize)]
@@ -181,55 +191,67 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 }
 
 #[tauri::command]
-fn get_status(state: State<AppState>) -> StatusPayload {
-    let cfg = state.config.lock().unwrap().clone();
-    let steam_dir = steam::resolve_steam_dir(cfg.steam_dir.as_deref());
-    let steam_running = steam::is_steam_running();
+async fn get_status(state: State<'_, AppState>) -> Result<StatusPayload, String> {
+    let config = Arc::clone(&state.config);
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        let cfg = config.lock().unwrap().clone();
+        let steam_dir = steam::resolve_steam_dir(cfg.steam_dir.as_deref());
+        let steam_running = steam::is_steam_running();
 
-    let (accounts, accounts_error) = match &steam_dir {
-        Some(dir) => match steam::list_accounts(dir, &cfg.remarks) {
-            Ok(list) => (list, None),
-            Err(e) => (Vec::new(), Some(e)),
-        },
-        None => (
-            Vec::new(),
-            Some("未检测到 Steam 安装路径，请点击右上角手动设置 Steam 目录".to_string()),
-        ),
-    };
+        let (accounts, accounts_error) = match &steam_dir {
+            Some(dir) => match steam::list_accounts(dir, &cfg.remarks) {
+                Ok(list) => (list, None),
+                Err(e) => (Vec::new(), Some(e)),
+            },
+            None => (
+                Vec::new(),
+                Some("未检测到 Steam 安装路径，请点击右上角手动设置 Steam 目录".to_string()),
+            ),
+        };
 
-    let running_idle = state.idle.lock().unwrap().list_running();
-    let saved_idle_games: Vec<SavedIdleGamePayload> = cfg
-        .idle_games
-        .into_iter()
-        .map(|g| SavedIdleGamePayload {
-            cover_data_url: steam_dir
-                .as_deref()
-                .and_then(|d| steam::load_game_cover_data_url(d, g.app_id)),
-            app_id: g.app_id,
-            name: g.name,
+        let running_idle = idle.lock().unwrap().list_running();
+        let saved_idle_games: Vec<SavedIdleGamePayload> = cfg
+            .idle_games
+            .into_iter()
+            .map(|g| SavedIdleGamePayload {
+                cover_data_url: steam_dir
+                    .as_deref()
+                    .and_then(|d| steam::load_game_cover_data_url(d, g.app_id)),
+                app_id: g.app_id,
+                name: g.name,
+            })
+            .collect();
+
+        Ok(StatusPayload {
+            steam_dir: steam_dir.map(|p| p.to_string_lossy().to_string()),
+            steam_running,
+            accounts,
+            accounts_error,
+            saved_idle_games,
+            running_idle,
         })
-        .collect();
-
-    StatusPayload {
-        steam_dir: steam_dir.map(|p| p.to_string_lossy().to_string()),
-        steam_running,
-        accounts,
-        accounts_error,
-        saved_idle_games,
-        running_idle,
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_steam_dir(path: String, state: State<AppState>, app: AppHandle) -> Result<String, String> {
-    let resolved = steam::normalize_steam_dir(&path)
-        .ok_or_else(|| "所选目录无效（未找到 steam.exe 或 config/loginusers.vdf）".to_string())?;
-    let resolved_str = resolved.to_string_lossy().to_string();
-    {
-        let mut cfg = state.config.lock().unwrap();
+async fn set_steam_dir(
+    path: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let config = Arc::clone(&state.config);
+    let resolved_str = run_blocking(move || {
+        let resolved = steam::normalize_steam_dir(&path)
+            .ok_or_else(|| "所选目录无效（未找到 steam.exe 或 config/loginusers.vdf）".to_string())?;
+        let resolved_str = resolved.to_string_lossy().to_string();
+        let mut cfg = config.lock().unwrap();
         cfg.steam_dir = Some(resolved_str.clone());
         save_config(&cfg)?;
-    }
+        Ok(resolved_str)
+    })
+    .await?;
     if let Some(tray) = app.tray_by_id("main-tray") {
         if let Ok(menu) = build_tray_menu(&app) {
             let _ = tray.set_menu(Some(menu));
@@ -239,21 +261,27 @@ fn set_steam_dir(path: String, state: State<AppState>, app: AppHandle) -> Result
 }
 
 #[tauri::command]
-fn switch_steam_account(account_name: String, state: State<AppState>) -> Result<(), String> {
+async fn switch_steam_account(
+    account_name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    steam::switch_account(&account_name, custom_dir.as_deref())
+    run_blocking(move || steam::switch_account(&account_name, custom_dir.as_deref())).await
 }
 
 #[tauri::command]
-fn delete_steam_account(
+async fn delete_steam_account(
     steam_id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
-        .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
-    steam::delete_account_from_vdf(&steam_dir, &steam_id)?;
+    run_blocking(move || {
+        let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
+            .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
+        steam::delete_account_from_vdf(&steam_dir, &steam_id)
+    })
+    .await?;
     if let Some(tray) = app.tray_by_id("main-tray") {
         if let Ok(menu) = build_tray_menu(&app) {
             let _ = tray.set_menu(Some(menu));
@@ -263,22 +291,24 @@ fn delete_steam_account(
 }
 
 #[tauri::command]
-fn set_account_remark(
+async fn set_account_remark(
     steam_id: String,
     remark: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    {
-        let mut cfg = state.config.lock().unwrap();
+    let config = Arc::clone(&state.config);
+    run_blocking(move || {
+        let mut cfg = config.lock().unwrap();
         let trimmed = remark.trim().to_string();
         if trimmed.is_empty() {
             cfg.remarks.remove(&steam_id);
         } else {
             cfg.remarks.insert(steam_id, trimmed);
         }
-        save_config(&cfg)?;
-    }
+        save_config(&cfg)
+    })
+    .await?;
     if let Some(tray) = app.tray_by_id("main-tray") {
         if let Ok(menu) = build_tray_menu(&app) {
             let _ = tray.set_menu(Some(menu));
@@ -288,137 +318,151 @@ fn set_account_remark(
 }
 
 #[tauri::command]
-fn create_account_shortcut(
+async fn create_account_shortcut(
     steam_id: String,
     account_name: String,
     display_name: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
-        .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
-    shortcut::create_desktop_switch_shortcut(&steam_dir, &steam_id, &account_name, &display_name)
+    run_blocking(move || {
+        let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
+            .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
+        shortcut::create_desktop_switch_shortcut(&steam_dir, &steam_id, &account_name, &display_name)
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_library_games(state: State<AppState>) -> Result<LibraryPayload, String> {
+async fn get_library_games(state: State<'_, AppState>) -> Result<LibraryPayload, String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
-        .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
+    run_blocking(move || {
+        let steam_dir = steam::resolve_steam_dir(custom_dir.as_deref())
+            .ok_or_else(|| "未检测到 Steam 安装路径".to_string())?;
 
-    let installed = steam::list_installed_games(&steam_dir).unwrap_or_default();
-    let installed_map: HashMap<u32, steam::InstalledGame> = installed
-        .iter()
-        .map(|g| (g.app_id, g.clone()))
-        .collect();
+        let installed = steam::list_installed_games(&steam_dir).unwrap_or_default();
+        let installed_map: HashMap<u32, steam::InstalledGame> = installed
+            .iter()
+            .map(|g| (g.app_id, g.clone()))
+            .collect();
 
-    let appinfo = read_all_appinfo(&steam_dir).unwrap_or_default();
+        let appinfo = read_all_appinfo(&steam_dir).unwrap_or_default();
 
-    let mut owned_set: Option<HashSet<u32>> = None;
-    let mut note: Option<String> = None;
+        let mut owned_set: Option<HashSet<u32>> = None;
+        let mut note: Option<String> = None;
 
-    let steam_running = steam::is_steam_running();
-    if !appinfo.is_empty() && steam_running {
-        let all_ids: Vec<u32> = appinfo.keys().copied().collect();
-        match invoke_steam_op::<Vec<u32>>(
-            &SteamOpRequest::FilterOwned { app_ids: all_ids },
-            custom_dir.as_deref(),
-        ) {
-            Ok(owned_ids) => {
-                owned_set = Some(owned_ids.into_iter().collect());
+        let steam_running = steam::is_steam_running();
+        if !appinfo.is_empty() && steam_running {
+            let all_ids: Vec<u32> = appinfo.keys().copied().collect();
+            match invoke_steam_op::<Vec<u32>>(
+                &SteamOpRequest::FilterOwned { app_ids: all_ids },
+                custom_dir.as_deref(),
+            ) {
+                Ok(owned_ids) => {
+                    owned_set = Some(owned_ids.into_iter().collect());
+                }
+                Err(err) => {
+                    note = Some(format!("当前仅显示已安装游戏（读取完整库失败: {err}）"));
+                }
             }
-            Err(err) => {
-                note = Some(format!("当前仅显示已安装游戏（读取完整库失败: {err}）"));
+        } else if !steam_running {
+            note = Some("Steam 未运行：当前仅显示本机已安装游戏；启动并登录 Steam 后可扫描账号全部已拥有游戏（含未安装）".to_string());
+        }
+
+        let mut games: Vec<LibraryGameItem> = Vec::new();
+        let mut seen = HashSet::new();
+
+        if let Some(owned) = &owned_set {
+            for &id in owned {
+                if let Some(entry) = appinfo.get(&id) {
+                    let inst = installed_map.get(&id);
+                    let install_path = inst.and_then(|i| i.install_path.clone());
+                    seen.insert(id);
+                    games.push(LibraryGameItem {
+                        app_id: id,
+                        name: entry.name.clone(),
+                        installed: inst.is_some(),
+                        install_path,
+                        app_type: entry.app_type.clone(),
+                        cover_data_url: steam::load_game_cover_data_url(&steam_dir, id),
+                    });
+                }
             }
         }
-    } else if !steam_running {
-        note = Some("Steam 未运行：当前仅显示本机已安装游戏；启动并登录 Steam 后可扫描账号全部已拥有游戏（含未安装）".to_string());
-    }
 
-    let mut games: Vec<LibraryGameItem> = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(owned) = &owned_set {
-        for &id in owned {
-            if let Some(entry) = appinfo.get(&id) {
-                let inst = installed_map.get(&id);
-                let install_path = inst.and_then(|i| i.install_path.clone());
-                seen.insert(id);
+        // Always include locally installed games even if not in appinfo or Steam offline
+        for g in installed {
+            if seen.insert(g.app_id) {
+                let info = appinfo.get(&g.app_id);
                 games.push(LibraryGameItem {
-                    app_id: id,
-                    name: entry.name.clone(),
-                    installed: inst.is_some(),
-                    install_path,
-                    app_type: entry.app_type.clone(),
-                    cover_data_url: steam::load_game_cover_data_url(&steam_dir, id),
+                    app_id: g.app_id,
+                    name: info.map(|i| i.name.clone()).unwrap_or(g.name),
+                    installed: true,
+                    install_path: g.install_path,
+                    app_type: info
+                        .map(|i| i.app_type.clone())
+                        .unwrap_or_else(|| "game".to_string()),
+                    cover_data_url: steam::load_game_cover_data_url(&steam_dir, g.app_id),
                 });
             }
         }
-    }
 
-    // Always include locally installed games even if not in appinfo or Steam offline
-    for g in installed {
-        if seen.insert(g.app_id) {
-            let info = appinfo.get(&g.app_id);
-            games.push(LibraryGameItem {
-                app_id: g.app_id,
-                name: info.map(|i| i.name.clone()).unwrap_or(g.name),
-                installed: true,
-                install_path: g.install_path,
-                app_type: info
-                    .map(|i| i.app_type.clone())
-                    .unwrap_or_else(|| "game".to_string()),
-                cover_data_url: steam::load_game_cover_data_url(&steam_dir, g.app_id),
-            });
-        }
-    }
+        games.sort_by(|a, b| {
+            b.installed
+                .cmp(&a.installed)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
 
-    games.sort_by(|a, b| {
-        b.installed
-            .cmp(&a.installed)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    Ok(LibraryPayload {
-        games,
-        includes_uninstalled: owned_set.is_some(),
-        note,
+        Ok(LibraryPayload {
+            games,
+            includes_uninstalled: owned_set.is_some(),
+            note,
+        })
     })
+    .await
 }
 
 #[tauri::command]
-fn get_achievements(app_id: u32, state: State<AppState>) -> Result<Vec<AchievementItem>, String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行，请先启动并登录 Steam".to_string());
-    }
+async fn get_achievements(
+    app_id: u32,
+    state: State<'_, AppState>,
+) -> Result<Vec<AchievementItem>, String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    invoke_steam_op(&SteamOpRequest::ListAchievements { app_id }, custom_dir.as_deref())
+    run_blocking(move || {
+        if !steam::is_steam_running() {
+            return Err("Steam 未运行，请先启动并登录 Steam".to_string());
+        }
+        invoke_steam_op(&SteamOpRequest::ListAchievements { app_id }, custom_dir.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
-fn apply_achievements(
+async fn apply_achievements(
     app_id: u32,
     unlock: Vec<String>,
     lock: Vec<String>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    if !steam::is_steam_running() {
-        return Err("Steam 未运行，请先启动并登录 Steam".to_string());
-    }
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let _: serde_json::Value = invoke_steam_op(
-        &SteamOpRequest::ApplyAchievements {
-            app_id,
-            unlock,
-            lock,
-        },
-        custom_dir.as_deref(),
-    )?;
-    Ok(())
+    run_blocking(move || {
+        if !steam::is_steam_running() {
+            return Err("Steam 未运行，请先启动并登录 Steam".to_string());
+        }
+        let _: serde_json::Value = invoke_steam_op(
+            &SteamOpRequest::ApplyAchievements {
+                app_id,
+                unlock,
+                lock,
+            },
+            custom_dir.as_deref(),
+        )?;
+        Ok(())
+    })
+    .await
 }
 
-#[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
+fn open_folder_sync(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     let target = if p.is_file() {
         p.parent().unwrap_or(&p).to_path_buf()
@@ -436,70 +480,124 @@ fn open_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_app_data_dir() -> Result<(), String> {
-    open_folder(app_data_dir().to_string_lossy().to_string())
+async fn open_folder(path: String) -> Result<(), String> {
+    run_blocking(move || open_folder_sync(path)).await
 }
 
 #[tauri::command]
-fn add_idle_game(
+async fn open_app_data_dir() -> Result<(), String> {
+    run_blocking(move || open_folder_sync(app_data_dir().to_string_lossy().to_string())).await
+}
+
+#[tauri::command]
+async fn add_idle_game(
     app_id: u32,
     name: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<Vec<SavedIdleGame>, String> {
-    if app_id == 0 {
-        return Err("请输入有效的 Steam AppID".to_string());
-    }
-    let mut cfg = state.config.lock().unwrap();
-    let clean_name = if name.trim().is_empty() {
-        format!("App {app_id}")
-    } else {
-        name.trim().to_string()
-    };
-    if let Some(existing) = cfg.idle_games.iter_mut().find(|g| g.app_id == app_id) {
-        existing.name = clean_name;
-    } else {
-        cfg.idle_games.push(SavedIdleGame {
-            app_id,
-            name: clean_name,
-        });
-    }
-    save_config(&cfg)?;
-    Ok(cfg.idle_games.clone())
+    let config = Arc::clone(&state.config);
+    run_blocking(move || {
+        if app_id == 0 {
+            return Err("请输入有效的 Steam AppID".to_string());
+        }
+        let mut cfg = config.lock().unwrap();
+        let clean_name = if name.trim().is_empty() {
+            format!("App {app_id}")
+        } else {
+            name.trim().to_string()
+        };
+        if let Some(existing) = cfg.idle_games.iter_mut().find(|g| g.app_id == app_id) {
+            existing.name = clean_name;
+        } else {
+            cfg.idle_games.push(SavedIdleGame {
+                app_id,
+                name: clean_name,
+            });
+        }
+        save_config(&cfg)?;
+        Ok(cfg.idle_games.clone())
+    })
+    .await
 }
 
 #[tauri::command]
-fn remove_idle_game(app_id: u32, state: State<AppState>) -> Result<Vec<SavedIdleGame>, String> {
-    state.idle.lock().unwrap().stop(app_id);
-    let mut cfg = state.config.lock().unwrap();
-    cfg.idle_games.retain(|g| g.app_id != app_id);
-    save_config(&cfg)?;
-    Ok(cfg.idle_games.clone())
+async fn remove_idle_game(
+    app_id: u32,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedIdleGame>, String> {
+    let config = Arc::clone(&state.config);
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        let detached = idle.lock().unwrap().detach(app_id);
+        if let Some(entry) = detached {
+            idle::terminate_entries(vec![entry]);
+        }
+        let mut cfg = config.lock().unwrap();
+        cfg.idle_games.retain(|g| g.app_id != app_id);
+        save_config(&cfg)?;
+        Ok(cfg.idle_games.clone())
+    })
+    .await
 }
 
 #[tauri::command]
-fn start_idle_game(
+async fn start_idle_game(
     app_id: u32,
     name: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<Vec<RunningIdleInfo>, String> {
     let custom_dir = state.config.lock().unwrap().steam_dir.clone();
-    let mut mgr = state.idle.lock().unwrap();
-    mgr.start(app_id, name, custom_dir.as_deref())?;
-    Ok(mgr.list_running())
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        let gen = {
+            let mut mgr = idle.lock().unwrap();
+            match mgr.prepare_start(app_id)? {
+                Some(g) => g,
+                None => return Ok(mgr.list_running()),
+            }
+        };
+
+        // Spawn and wait for READY outside the lock so get_status / other ops never block
+        let spawn_res = idle::spawn_idle_process(app_id, name, custom_dir.as_deref());
+
+        let (cancelled_entry, list) = {
+            let mut mgr = idle.lock().unwrap();
+            let cancelled = mgr.finish_start(app_id, gen, spawn_res)?;
+            (cancelled, mgr.list_running())
+        };
+        if let Some(entry) = cancelled_entry {
+            idle::terminate_entries(vec![entry]);
+        }
+        Ok(list)
+    })
+    .await
 }
 
 #[tauri::command]
-fn stop_idle_game(app_id: u32, state: State<AppState>) -> Vec<RunningIdleInfo> {
-    let mut mgr = state.idle.lock().unwrap();
-    mgr.stop(app_id);
-    mgr.list_running()
+async fn stop_idle_game(
+    app_id: u32,
+    state: State<'_, AppState>,
+) -> Result<Vec<RunningIdleInfo>, String> {
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        let detached = idle.lock().unwrap().detach(app_id);
+        if let Some(entry) = detached {
+            idle::terminate_entries(vec![entry]);
+        }
+        Ok(idle.lock().unwrap().list_running())
+    })
+    .await
 }
 
 #[tauri::command]
-fn stop_all_idle_games(state: State<AppState>) -> Vec<RunningIdleInfo> {
-    let mut mgr = state.idle.lock().unwrap();
-    mgr.stop_all();
-    mgr.list_running()
+async fn stop_all_idle_games(state: State<'_, AppState>) -> Result<Vec<RunningIdleInfo>, String> {
+    let idle = Arc::clone(&state.idle);
+    run_blocking(move || {
+        let detached = idle.lock().unwrap().detach_all();
+        idle::terminate_entries(detached);
+        Ok(idle.lock().unwrap().list_running())
+    })
+    .await
 }
 
 fn parse_cli_flag(args: &[String], flag: &str) -> Option<String> {
@@ -549,8 +647,8 @@ fn main() {
     }
 
     let app_state = AppState {
-        config: Mutex::new(load_config()),
-        idle: Mutex::new(IdleManager::default()),
+        config: Arc::new(Mutex::new(load_config())),
+        idle: Arc::new(Mutex::new(IdleManager::default())),
     };
 
     let app = tauri::Builder::default()
@@ -581,8 +679,13 @@ fn main() {
                         restore_main_window(app);
                     } else if id == "tray_stop_idle" {
                         if let Some(state) = app.try_state::<AppState>() {
-                            if let Ok(mut mgr) = state.idle.lock() {
-                                mgr.stop_all();
+                            let detached = state
+                                .idle
+                                .lock()
+                                .map(|mut mgr| mgr.detach_all())
+                                .unwrap_or_default();
+                            if !detached.is_empty() {
+                                std::thread::spawn(move || idle::terminate_entries(detached));
                             }
                         }
                     } else if id == "tray_quit" {

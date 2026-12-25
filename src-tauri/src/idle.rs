@@ -1,6 +1,6 @@
 use crate::steam::{is_steam_running, resolve_steam_dir};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -121,7 +121,7 @@ pub fn run_idle_worker(app_id: u32, custom_steam_dir: Option<&str>) -> i32 {
     0
 }
 
-struct RunningIdle {
+pub struct RunningIdle {
     child: Child,
     stdin: Option<ChildStdin>,
     started_at: u64,
@@ -138,6 +138,8 @@ pub struct RunningIdleInfo {
 #[derive(Default)]
 pub struct IdleManager {
     running: HashMap<u32, RunningIdle>,
+    starting: HashSet<u32>,
+    generation: u64,
 }
 
 impl IdleManager {
@@ -161,110 +163,155 @@ impl IdleManager {
         list
     }
 
-    pub fn start(
-        &mut self,
-        app_id: u32,
-        name: String,
-        steam_dir: Option<&str>,
-    ) -> Result<(), String> {
+    /// Validates limits and reserves `app_id` without holding the lock during process startup.
+    /// Returns `Ok(Some(generation))` if the caller should spawn the worker, or `Ok(None)` if already running/starting.
+    pub fn prepare_start(&mut self, app_id: u32) -> Result<Option<u64>, String> {
         self.prune_exited();
-        if self.running.contains_key(&app_id) {
-            return Ok(());
+        if self.running.contains_key(&app_id) || self.starting.contains(&app_id) {
+            return Ok(None);
         }
         if !is_steam_running() {
             return Err("Steam 未运行，请先启动并登录 Steam 客户端".to_string());
         }
-        if self.running.len() >= MAX_IDLE_GAMES {
+        if self.running.len() + self.starting.len() >= MAX_IDLE_GAMES {
             return Err(format!("同时挂机游戏数量已达 Steam 上限（{MAX_IDLE_GAMES} 个）"));
         }
-
-        let exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败: {e}"))?;
-        let mut cmd = Command::new(exe);
-        cmd.arg("--idle").arg(app_id.to_string());
-        if let Some(dir) = steam_dir {
-            if !dir.trim().is_empty() {
-                cmd.arg("--steam-dir").arg(dir);
-            }
-        }
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| format!("启动挂机子进程失败: {e}"))?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        let (tx, rx) = mpsc::channel::<bool>();
-        if let Some(out) = stdout {
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(out);
-                let mut line = String::new();
-                let ready = reader.read_line(&mut line).is_ok() && line.trim() == "READY";
-                let _ = tx.send(ready);
-            });
-        } else {
-            let _ = tx.send(false);
-        }
-
-        let ready = rx
-            .recv_timeout(Duration::from_secs(6))
-            .unwrap_or(false);
-
-        if !ready {
-            drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut err_msg = String::new();
-            if let Some(mut err) = stderr {
-                let _ = err.read_to_string(&mut err_msg);
-            }
-            let detail = err_msg.trim();
-            return Err(if detail.is_empty() {
-                format!("初始化 AppID {app_id} 挂机失败，请确认 Steam 已登录")
-            } else {
-                detail.to_string()
-            });
-        }
-
-        let started_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        self.running.insert(
-            app_id,
-            RunningIdle {
-                child,
-                stdin,
-                started_at,
-                name,
-            },
-        );
-        Ok(())
+        self.starting.insert(app_id);
+        Ok(Some(self.generation))
     }
 
-    pub fn stop(&mut self, app_id: u32) {
-        if let Some(mut entry) = self.running.remove(&app_id) {
-            // Closing stdin signals graceful ReleaseUser + ReleaseSteamPipe
-            drop(entry.stdin.take());
-            for _ in 0..15 {
-                if matches!(entry.child.try_wait(), Ok(Some(_))) {
-                    return;
+    /// Commits a spawned idle process; returns `Some(entry)` to terminate outside the lock if `stop_all` raced.
+    pub fn finish_start(
+        &mut self,
+        app_id: u32,
+        gen: u64,
+        res: Result<RunningIdle, String>,
+    ) -> Result<Option<RunningIdle>, String> {
+        self.starting.remove(&app_id);
+        match res {
+            Ok(entry) => {
+                if self.generation != gen {
+                    return Ok(Some(entry));
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                self.running.insert(app_id, entry);
+                Ok(None)
             }
-            let _ = entry.child.kill();
-            let _ = entry.child.wait();
+            Err(err) => Err(err),
         }
+    }
+
+    pub fn detach(&mut self, app_id: u32) -> Option<RunningIdle> {
+        self.running.remove(&app_id)
+    }
+
+    pub fn detach_all(&mut self) -> Vec<RunningIdle> {
+        self.generation = self.generation.wrapping_add(1);
+        self.running.drain().map(|(_, v)| v).collect()
     }
 
     pub fn stop_all(&mut self) {
-        let ids: Vec<u32> = self.running.keys().copied().collect();
-        for id in ids {
-            self.stop(id);
+        let entries = self.detach_all();
+        terminate_entries(entries);
+    }
+}
+
+/// Spawns a headless `--idle` child process and waits for `READY` without holding any mutex.
+pub fn spawn_idle_process(
+    app_id: u32,
+    name: String,
+    steam_dir: Option<&str>,
+) -> Result<RunningIdle, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--idle").arg(app_id.to_string());
+    if let Some(dir) = steam_dir {
+        if !dir.trim().is_empty() {
+            cmd.arg("--steam-dir").arg(dir);
         }
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("启动挂机子进程失败: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (tx, rx) = mpsc::channel::<bool>();
+    if let Some(out) = stdout {
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(out);
+            let mut line = String::new();
+            let mut ready = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if line.trim() == "READY" {
+                            ready = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(ready);
+        });
+    } else {
+        let _ = tx.send(false);
+    }
+
+    let ready = rx.recv_timeout(Duration::from_secs(6)).unwrap_or(false);
+
+    if !ready {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut err_msg = String::new();
+        if let Some(mut err) = stderr {
+            let _ = err.read_to_string(&mut err_msg);
+        }
+        let detail = err_msg.trim();
+        return Err(if detail.is_empty() {
+            format!("初始化 AppID {app_id} 挂机失败，请确认 Steam 已登录")
+        } else {
+            detail.to_string()
+        });
+    }
+
+    let started_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    Ok(RunningIdle {
+        child,
+        stdin,
+        started_at,
+        name,
+    })
+}
+
+/// Gracefully closes stdin on all entries in parallel, waits up to 750ms total, then kills stragglers.
+pub fn terminate_entries(mut entries: Vec<RunningIdle>) {
+    if entries.is_empty() {
+        return;
+    }
+    for entry in &mut entries {
+        drop(entry.stdin.take());
+    }
+    for _ in 0..15 {
+        entries.retain_mut(|e| !matches!(e.child.try_wait(), Ok(Some(_))));
+        if entries.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mut entry in entries {
+        let _ = entry.child.kill();
+        let _ = entry.child.wait();
     }
 }
 
